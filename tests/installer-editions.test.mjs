@@ -35,6 +35,16 @@ test('source preference cannot invent a domestic URL or bypass host restrictions
  assert.throws(()=>packageSources({package:{url:'https://github.com/a/b/releases/download/v/x'}},'domestic'));
 });
 
+test('the shipped update configuration enables CNB with GitHub fallback',async()=>{
+ const config=JSON.parse(await readFile(new URL('../public/distribution.json',import.meta.url)));
+ const automatic=updateIndexes(config);
+ assert.deepEqual(automatic.map(source=>source.id),['domestic','github']);
+ assert.equal(new URL(automatic[0].url).hostname,'cnb.cool');
+ assert.equal(new URL(config.domesticPage).hostname,'cnb.cool');
+ assert.deepEqual(updateIndexes(config,'domestic'),[automatic[0]]);
+ assert.deepEqual(updateIndexes(config,'github'),[automatic[1]]);
+});
+
 test('installer excludes only top-level runtime, never licenses/runtime',async()=>{
  const script=await readFile(new URL('../scripts/installer.iss',import.meta.url),'utf8');
  assert.ok(script.includes('Excludes: "\\runtime\\*"'));assert.ok(script.includes('uninsneveruninstall'));assert.ok(script.includes('ServiceRunning()'));
