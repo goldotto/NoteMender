@@ -1,13 +1,13 @@
-name: macOS release archive verification
+name: macOS audio models verification
 on:
   push:
-    branches: [verify/macos-preview-2026120401]
+    branches: [verify/macos-audio-2026120401]
 permissions:
   contents: read
 jobs:
   published-archive:
     runs-on: macos-15
-    timeout-minutes: 16
+    timeout-minutes: 22
     steps:
       - name: Verify and unpack the published Apple Silicon archive
         env:
@@ -41,121 +41,113 @@ jobs:
             echo "NOTEMENDER_DATA_ROOT=$stage/user data"
             echo "NOTEMENDER_CACHE_ROOT=$stage/user cache"
           } >> "$GITHUB_ENV"
-      - name: Check first launch, browser transcription, MusicXML and relaunch
+      - name: Install and verify pinned Mac Demucs weights
+        shell: bash
+        env:
+          NOTEMENDER_DOWNLOAD_REGION: global
+        run: |
+          set -euo pipefail
+          node="$NM_BUNDLE/node/bin/node"
+          "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio
+          "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" six
+      - name: Separate a non-silent WAV through NoteMender and read every stem
         shell: bash
         run: |
           set -euo pipefail
-          first=$("$NM_LAUNCHER" --no-browser)
+          origin=$("$NM_LAUNCHER" --no-browser | sed 's|/install.html$||')
           trap '"$NM_LAUNCHER" --stop' EXIT
-          [[ "$first" == http://127.0.0.1:*/install.html ]]
-          test "$first" = "$("$NM_LAUNCHER" --no-browser)"
-          export NM_ORIGIN=$(printf '%s' "$first" | sed 's|/install.html$||')
-          node="$NM_BUNDLE/node/bin/node"
-          "$node" "$NM_BUNDLE/program/scripts/install-basic.mjs"
-          "$node" --input-type=module <<'NODE'
+          export NM_ORIGIN="$origin"
+          "$NM_BUNDLE/node/bin/node" --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
           const origin=process.env.NM_ORIGIN;
           const info=await (await fetch(origin+'/api/status')).json();
+          assert.equal(String(info.build),'2026120401');
           assert.equal(info.platform,'darwin');
           assert.equal(info.arch,'arm64');
-          assert.equal(String(info.build),'2026120401');
-          for(const route of ['/', '/install.html', '/scoredesk/', '/api/components/status', '/api/updates/status']){
-            const page=await fetch(origin+route,{headers:{'X-Studio-Token':info.token}});
-            assert.equal(page.status,200,route);
+          const headers={'X-Studio-Token':info.token};
+          const call=async (route,options={})=>{
+            const response=await fetch(origin+route,{signal:AbortSignal.timeout(20000),...options,headers:{...headers,...options.headers}});
+            assert.ok(response.ok,route+' '+response.status+' '+(response.ok?'':await response.text()));
+            return response;
+          };
+          const status=await (await call('/api/separation/status')).json();
+          assert.equal(status.ready,true);
+          const sampleRate=44100,seconds=6;
+          const samples=Buffer.alloc(44+sampleRate*seconds*2);
+          samples.write('RIFF',0);samples.writeUInt32LE(samples.length-8,4);
+          samples.write('WAVEfmt ',8);samples.writeUInt32LE(16,16);
+          samples.writeUInt16LE(1,20);samples.writeUInt16LE(1,22);
+          samples.writeUInt32LE(sampleRate,24);samples.writeUInt32LE(sampleRate*2,28);
+          samples.writeUInt16LE(2,32);samples.writeUInt16LE(16,34);
+          samples.write('data',36);samples.writeUInt32LE(samples.length-44,40);
+          for(let i=0;i<sampleRate*seconds;i++){
+            const t=i/sampleRate,k=t%0.5,f=[440,523.25,659.25,587.33][Math.floor(t)%4];
+            const signal=0.22*Math.sin(2*Math.PI*f*t)*Math.min(k*80,1,(0.5-k)*25)
+               +0.20*Math.sin(2*Math.PI*110*t)*Math.exp(-2*k)
+               +0.26*Math.sin(2*Math.PI*64*k)*Math.exp(-35*k);
+            samples.writeInt16LE(Math.round(signal*32767),44+i*2);
           }
-          const done=await fetch(origin+'/api/components/finish',{method:'POST',headers:{'X-Studio-Token':info.token,'Content-Type':'application/json'},body:'{}'});
-          assert.equal(done.status,200);
-          console.log('First-run setup, workspace, ScoreDesk, components and update endpoints OK');
-          NODE
-          test "$NM_ORIGIN/" = "$("$NM_LAUNCHER" --no-browser)"
-          "$node" --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import { spawn } from 'node:child_process';
-          import path from 'node:path';
-          const origin=new URL(process.env.NM_ORIGIN).origin;
-          const chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
-            '--headless=new','--no-first-run','--disable-background-networking','--disable-component-update',
-            '--disable-default-apps','--disable-extensions','--disable-sync',
-            '--user-data-dir='+path.join(process.env.NOTEMENDER_CACHE_ROOT, 'chrome-smoke-profile'),'--remote-debugging-port=0','about:blank'
-          ], {windowsHide:true,stdio:['ignore','ignore','pipe']});
-          const deadline=AbortSignal.timeout(100000);
-          let socket;
-          try {
-            const endpoint=await new Promise((resolve,reject)=>{
-              let state='';
-              chrome.stderr.on('data', bytes=>{state+=bytes;const url=state.match(/DevTools listening on (ws:\/\/\S+)/);if(url)resolve(url[1]);});
-              chrome.once('error',reject);
-              chrome.once('exit',code=>reject(new Error('Chrome exit '+code)));
-              deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true});
-            });
-            socket=new WebSocket(endpoint);
-            await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
-            let id=0;
-            const pending=new Map();
-            socket.addEventListener('message',event=>{
-              const value=JSON.parse(event.data);
-              const waiter=pending.get(value.id);
-              if(waiter){pending.delete(value.id);waiter(value);}
-            });
-            const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
-              const next=++id;
-              pending.set(next,({result,error})=>error?reject(Error(JSON.stringify(error))):resolve(result));
-              socket.send(JSON.stringify({id:next,method,params,sessionId}));
-            });
-            const result=await Promise.race([(async()=>{
-              const {targetId}=await send('Target.createTarget',{url:origin+'/manual.txt'});
-              const {sessionId}=await send('Target.attachToTarget',{targetId,flatten:true});
-              for(let attempt=0;attempt<40;attempt++){
-                const page=await send('Runtime.evaluate',{expression:'location.origin',returnByValue:true},sessionId);
-                if(page.result.value===origin)break;
-                await new Promise(resolve=>setTimeout(resolve,200));
-              }
-              const details=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:'('+ (async()=>{
-                const read=await fetch('/api/status');
-                if(!read.ok)throw Error('Status '+read.status);
-                const status=await read.json();
-                const worker=new Worker('/vendor/worker.js',{type:'module'});
-                try{
-                  const samples=Float32Array.from({length:22050*3},(_,i)=>.45*Math.sin(2*Math.PI*440*i/22050)*Math.min(1,(i%11025)/120,(11025-i%11025)/120));
-                  const result=await new Promise((resolve,reject)=>{
-                    worker.onmessage=({data})=>{if(data.type==='result')resolve(data);else if(data.type==='error')reject(Error(data.message));};
-                    worker.onerror=event=>reject(Error(event.message));
-                    worker.postMessage({samples,engine:'basic',options:{source:'vocals',minMidi:40,maxMidi:90,pipeline:'current',execution:{basicBackend:'tfjs-cpu'},token:status.token}},[samples.buffer]);
-                  });
-                  const musicxml='<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list><part id="P1"/></score-partwise>';
-                  const save=await fetch('/api/export-file?name=smoke.musicxml',{method:'POST',headers:{'X-Studio-Token':status.token,'Content-Type':'application/octet-stream'},body:musicxml});
-                  if(!save.ok)throw Error('MusicXML save '+save.status);
-                  const {url}=await save.json();
-                  return {platform:status.platform,arch:status.arch,backend:result.rawEvidence?.compute?.backend,notes:result.rawEvidence?.rawBasic?.map(n=>n.midi),sameExport:await (await fetch(url)).text()===musicxml};
-                } finally {worker.terminate();}
-              }).toString()+')()'},sessionId);
-              if(details.exceptionDetails)throw Error(details.exceptionDetails.exception?.description||details.exceptionDetails.text);
-              return details.result.value;
-            })(),new Promise((_,reject)=>deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true}))]);
-            console.log(result);
-            assert.equal(result.platform,'darwin');
-            assert.equal(result.arch,'arm64');
-            assert.equal(result.backend,'tfjs-cpu');
-            assert.ok(result.notes.includes(69));
-            assert.equal(result.sameExport,true);
-            await send('Browser.close');
-          } finally {
-            socket?.close();
-            if(chrome.exitCode===null)chrome.kill();
+          const four=['vocals','drums','bass','other'];
+          for(const [model,tracks] of [['htdemucs',four],['htdemucs_6s',[...four,'guitar','piano']]]){
+            assert.ok(status.models.includes(model),model);
+            const started=await (await call('/api/separation/start?full=1&start=0&end=6&device=cpu&model='+model,
+              {method:'POST',headers:{'Content-Type':'audio/wav'},body:samples})).json();
+            assert.equal(Boolean(started.cached),false);
+            let result;
+            const deadline=Date.now()+180000;
+            do{
+              await new Promise(resolve=>setTimeout(resolve,1000));
+              result=await (await call('/api/separation/job/'+started.id+'?end=6')).json();
+              if(result.state==='failed')throw Error(JSON.stringify(result));
+            }while(result.state==='running'&&Date.now()<deadline);
+            assert.equal(result.state,'done',JSON.stringify(result));
+            assert.equal(result.compute.device,'cpu');
+            assert.equal(result.compute.model,model);
+            const names=[...tracks,'instrumental'];
+            assert.deepEqual([...result.sources].sort(),[...names].sort());
+            assert.equal(result.resources.length,names.length);
+            const hashes=new Set();
+            for(const name of names){
+              const track=await call('/api/separation/track/'+started.id+'/'+name);
+              const wav=Buffer.from(await track.arrayBuffer());
+              assert.equal(wav.toString('ascii',0,4),'RIFF');
+              assert.equal(wav.toString('ascii',8,12),'WAVE');
+              assert.equal(wav.readUInt32LE(24),sampleRate);
+              const data=wav.indexOf('data',36,'ascii');
+              assert.ok(data>=36);
+              const payload=wav.subarray(data+8);
+              assert.equal(wav.readUInt32LE(data+4),sampleRate*seconds*4);
+              assert.ok(payload.some(byte=>byte!==0),name);
+              hashes.add(createHash('sha256').update(payload).digest('hex'));
+            }
+            assert.equal(hashes.size,names.length);
+            console.log(JSON.stringify({model,sourceSeconds:seconds,device:result.compute.device,threads:result.compute.threads,inferenceMs:Math.round(result.compute.elapsedMs),tracks:names}));
           }
           NODE
-      - name: Check fresh Mac Python audio environment and backend
+      - name: Probe exact MuScriptor dependencies on Mac CPU and MPS
+        if: always()
         shell: bash
+        env:
+          NOTEMENDER_DOWNLOAD_REGION: global
         run: |
           set -euo pipefail
-          "$NM_BUNDLE/node/bin/node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio-env
-          "$NOTEMENDER_DATA_ROOT/.venv/bin/python" - <<'PY'
-          import av, demucs, platform, torch, torchaudio
-          assert platform.machine() == 'arm64'
-          assert torch.ones(2).sum().item() == 2
-          print('Native CPU audio imports OK', platform.python_version(), torch.__version__, torchaudio.__version__, av.__version__)
-          print('MPS built:', torch.backends.mps.is_built(), 'available:', torch.backends.mps.is_available())
-          if torch.backends.mps.is_available():
-              assert torch.ones(2, device='mps').sum().item() == 2
-              print('MPS tensor smoke OK')
-          PY
+          node="$NM_BUNDLE/node/bin/node"
+          "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio-env
+          NOTEMENDER_MUSCRIPTOR_VARIANT=small "$node" "$NM_BUNDLE/program/scripts/install-muscriptor.mjs" --dependencies-only
+          for backend in cpu mps; do
+            export NM_PROBE_BACKEND="$backend"
+            cd "$NM_BUNDLE/program"
+            "$node" --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {spawnSync} from 'node:child_process';
+          import {muscriptorRuntime} from './src/muscriptor-runtime.mjs';
+          const backend=process.env.NM_PROBE_BACKEND;
+          const runtime=await muscriptorRuntime(process.env.NOTEMENDER_DATA_ROOT,{variant:'small',device:backend});
+          const result=spawnSync(runtime.python,['scripts/muscriptor_device.py',backend],{env:runtime.env,encoding:'utf8',timeout:30000});
+          assert.equal(result.status,0,result.stderr);
+          const status=JSON.parse(result.stdout.trim());
+          assert.equal(status.backendReady,true,backend);
+          console.log(JSON.stringify({backend,torchVersion:status.torchVersion,backendReady:status.backendReady}));
+          NODE
+          done
