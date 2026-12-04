@@ -1,7 +1,7 @@
 {
-  "version": "2.5.1",
-  "build": 2026112901,
-  "releasedAt": "2026-11-29T09:53:09.707Z",
+  "version": "2.5.1-cross-platform.1",
+  "build": 2026120401,
+  "releasedAt": "2026-12-04T12:52:24.6954918Z",
   "distribution": "development",
-  "channel": "stable"
+  "channel": "preview"
 }

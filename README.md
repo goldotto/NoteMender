@@ -1,5 +1,7 @@
 # NoteMender
 
+**Linux / macOS 跨平台预发行版** · [下载与支持范围](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-cross-platform.1-build2026120401) · [安装说明](docs/跨平台安装.md)
+
 NoteMender 是本机运行的音频转谱与校对工具。从原曲生成旋律候选，边听边改音符与歌词，再把工作区谱子交给内置改谱台修订和输出。
 
 [CNB 国内下载](https://cnb.cool/goldotto/NoteMender/-/releases/tag/v2.5.1-build2026112901) · [GitHub 下载](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-build2026112901) · [更新说明](RELEASE_NOTES.md) · [使用说明](说明书.txt) · [报告问题](https://github.com/goldotto/NoteMender/issues)
