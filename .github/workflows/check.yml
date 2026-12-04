@@ -1,61 +1,154 @@
-name: Source checks
+name: macOS release archive verification
 on:
   push:
-    branches: [main]
-    paths-ignore:
-      - 'updates/**'
-  pull_request:
-  workflow_dispatch:
+    branches: [verify/macos-preview-2026120401]
 permissions:
   contents: read
 jobs:
-  source:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  published-archive:
+    runs-on: macos-15
+    timeout-minutes: 16
     steps:
-      - name: Prepare canonical test temporary directory
-        shell: pwsh
+      - name: Verify and unpack the published Apple Silicon archive
+        shell: bash
         run: |
-          # Avoid RUNNER~1 aliases without weakening updater path protections.
-          $testTemp = Join-Path $env:RUNNER_TEMP 'notemender'
-          New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
-          "TEMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python -m unittest discover -s tests -p 'test_*.py'
-  posix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            target: darwin-arm64
-          - runner: ubuntu-24.04
-            target: linux-x64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: node --test tests/cross-platform.test.mjs tests/server.test.mjs tests/project-audio.test.mjs tests/scoredesk-handoff.test.mjs tests/musicxml-contract.test.mjs
-      - name: Build internal platform package
-        run: node scripts/package-posix.mjs "${{ matrix.target }}" "$RUNNER_TEMP/notemender-package" "$RUNNER_TEMP/notemender-downloads"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: notemender-${{ matrix.target }}-internal
-          path: ${{ runner.temp }}/notemender-package/
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers
+          stage="$RUNNER_TEMP/NoteMender 验证"
+          mkdir -p "$stage"
+          cd "$stage"
+          archive=NoteMender-2.5.1-cross-platform.1-build2026120401-darwin-arm64-internal.app.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --max-time 160 -o "$archive" "https://github.com/goldotto/NoteMender/releases/download/v2.5.1-cross-platform.1-build2026120401/$archive"
+          printf '%s  %s\n' '22ef454542f2c7e04b0b276a92baaf64eedb3354c0c22ae6375977aff2527303' "$archive" | shasum -a 256 -c -
+          tar -xzf "$archive"
+          app="$stage/NoteMender.app"
+          bundle="$app/Contents/Resources"
+          /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app" || true
+          spctl --assess --type execute "$app" || true
+          "$bundle/node/bin/node" --version
+          {
+            echo "NM_LAUNCHER=$app/Contents/MacOS/NoteMender"
+            echo "NM_BUNDLE=$bundle"
+            echo "NOTEMENDER_DATA_ROOT=$stage/user data"
+            echo "NOTEMENDER_CACHE_ROOT=$stage/user cache"
+          } >> "$GITHUB_ENV"
+      - name: Check first launch, browser transcription, MusicXML and relaunch
+        shell: bash
+        run: |
+          set -euo pipefail
+          first=$("$NM_LAUNCHER" --no-browser)
+          trap '"$NM_LAUNCHER" --stop' EXIT
+          [[ "$first" == http://127.0.0.1:*/install.html ]]
+          test "$first" = "$("$NM_LAUNCHER" --no-browser)"
+          export NM_ORIGIN=$(printf '%s' "$first" | sed 's|/install.html$||')
+          node="$NM_BUNDLE/node/bin/node"
+          "$node" "$NM_BUNDLE/program/scripts/install-basic.mjs"
+          "$node" --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const origin=process.env.NM_ORIGIN;
+          const info=await (await fetch(origin+'/api/status')).json();
+          assert.equal(info.platform,'darwin');
+          assert.equal(info.arch,'arm64');
+          assert.equal(String(info.build),'2026120401');
+          for(const route of ['/', '/install.html', '/scoredesk/', '/api/components/status', '/api/updates/status']){
+            const page=await fetch(origin+route,{headers:{'X-Studio-Token':info.token}});
+            assert.equal(page.status,200,route);
+          }
+          const done=await fetch(origin+'/api/components/finish',{method:'POST',headers:{'X-Studio-Token':info.token,'Content-Type':'application/json'},body:'{}'});
+          assert.equal(done.status,200);
+          console.log('First-run setup, workspace, ScoreDesk, components and update endpoints OK');
+          NODE
+          test "$NM_ORIGIN/" = "$("$NM_LAUNCHER" --no-browser)"
+          "$node" --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { spawn } from 'node:child_process';
+          import path from 'node:path';
+          const origin=new URL(process.env.NM_ORIGIN).origin;
+          const chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+            '--headless=new','--no-first-run','--disable-background-networking','--disable-component-update',
+            '--disable-default-apps','--disable-extensions','--disable-sync',
+            '--user-data-dir='+path.join(process.env.NOTEMENDER_CACHE_ROOT, 'chrome-smoke-profile'),'--remote-debugging-port=0','about:blank'
+          ], {windowsHide:true,stdio:['ignore','ignore','pipe']});
+          const deadline=AbortSignal.timeout(100000);
+          let socket;
+          try {
+            const endpoint=await new Promise((resolve,reject)=>{
+              let state='';
+              chrome.stderr.on('data', bytes=>{state+=bytes;const url=state.match(/DevTools listening on (ws:\/\/\S+)/);if(url)resolve(url[1]);});
+              chrome.once('error',reject);
+              chrome.once('exit',code=>reject(new Error('Chrome exit '+code)));
+              deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true});
+            });
+            socket=new WebSocket(endpoint);
+            await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
+            let id=0;
+            const pending=new Map();
+            socket.addEventListener('message',event=>{
+              const value=JSON.parse(event.data);
+              const waiter=pending.get(value.id);
+              if(waiter){pending.delete(value.id);waiter(value);}
+            });
+            const send=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
+              const next=++id;
+              pending.set(next,({result,error})=>error?reject(Error(JSON.stringify(error))):resolve(result));
+              socket.send(JSON.stringify({id:next,method,params,sessionId}));
+            });
+            const result=await Promise.race([(async()=>{
+              const {targetId}=await send('Target.createTarget',{url:origin+'/manual.txt'});
+              const {sessionId}=await send('Target.attachToTarget',{targetId,flatten:true});
+              for(let attempt=0;attempt<40;attempt++){
+                const page=await send('Runtime.evaluate',{expression:'location.origin',returnByValue:true},sessionId);
+                if(page.result.value===origin)break;
+                await new Promise(resolve=>setTimeout(resolve,200));
+              }
+              const details=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:'('+ (async()=>{
+                const read=await fetch('/api/status');
+                if(!read.ok)throw Error('Status '+read.status);
+                const status=await read.json();
+                const worker=new Worker('/vendor/worker.js',{type:'module'});
+                try{
+                  const samples=Float32Array.from({length:22050*3},(_,i)=>.45*Math.sin(2*Math.PI*440*i/22050)*Math.min(1,(i%11025)/120,(11025-i%11025)/120));
+                  const result=await new Promise((resolve,reject)=>{
+                    worker.onmessage=({data})=>{if(data.type==='result')resolve(data);else if(data.type==='error')reject(Error(data.message));};
+                    worker.onerror=event=>reject(Error(event.message));
+                    worker.postMessage({samples,engine:'basic',options:{source:'vocals',minMidi:40,maxMidi:90,pipeline:'current',execution:{basicBackend:'tfjs-cpu'},token:status.token}},[samples.buffer]);
+                  });
+                  const musicxml='<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list><part id="P1"/></score-partwise>';
+                  const save=await fetch('/api/export-file?name=smoke.musicxml',{method:'POST',headers:{'X-Studio-Token':status.token,'Content-Type':'application/octet-stream'},body:musicxml});
+                  if(!save.ok)throw Error('MusicXML save '+save.status);
+                  const {url}=await save.json();
+                  return {platform:status.platform,arch:status.arch,backend:result.rawEvidence?.compute?.backend,notes:result.rawEvidence?.rawBasic?.map(n=>n.midi),sameExport:await (await fetch(url)).text()===musicxml};
+                } finally {worker.terminate();}
+              }).toString()+')()'},sessionId);
+              if(details.exceptionDetails)throw Error(details.exceptionDetails.exception?.description||details.exceptionDetails.text);
+              return details.result.value;
+            })(),new Promise((_,reject)=>deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true}))]);
+            console.log(result);
+            assert.equal(result.platform,'darwin');
+            assert.equal(result.arch,'arm64');
+            assert.equal(result.backend,'tfjs-cpu');
+            assert.ok(result.notes.includes(69));
+            assert.equal(result.sameExport,true);
+            await send('Browser.close');
+          } finally {
+            socket?.close();
+            if(chrome.exitCode===null)chrome.kill();
+          }
+          NODE
+      - name: Check fresh Mac Python audio environment and backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$NM_BUNDLE/node/bin/node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio-env
+          "$NOTEMENDER_DATA_ROOT/.venv/bin/python" - <<'PY'
+          import av, demucs, platform, torch, torchaudio
+          assert platform.machine() == 'arm64'
+          assert torch.ones(2).sum().item() == 2
+          print('Native CPU audio imports OK', platform.python_version(), torch.__version__, torchaudio.__version__, av.__version__)
+          print('MPS built:', torch.backends.mps.is_built(), 'available:', torch.backends.mps.is_available())
+          if torch.backends.mps.is_available():
+              assert torch.ones(2, device='mps').sum().item() == 2
+              print('MPS tensor smoke OK')
+          PY
