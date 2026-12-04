@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {spawn} from 'node:child_process';
 import {createReadStream} from 'node:fs';
 import {access,mkdir,mkdtemp,rename,writeFile,readFile,rm,readdir,stat} from 'node:fs/promises';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {pythonFor} from './python-runtime.mjs';
 import {requestCompute,accelerationEnv} from './compute-runtime.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 import {saveAudioResource} from './audio-resources.mjs';
 import {audioRuntime} from './component-config.mjs';
 import {modelSpecs,componentLocation} from './component-discovery.mjs';
@@ -48,7 +49,7 @@ export function separationService(root,{beforeStart=()=>{},spawnImpl=spawn}={}){
       res.once?.('close',onClose);
       let temp;
       try{
-        if(!await ready())throw Error('请先双击Download-Components.cmd安装分轨环境');
+        if(!await ready())throw Error('请先在组件管理中安装分轨环境');
         signal.throwIfAborted();
         await mkdir(runtime,{recursive:true});temp=await mkdtemp(path.join(runtime,'separation-upload-'));
         const {size,hash,header}=await writeAudioInput(req,path.join(temp,'input.wav'),{signal,limit:55*1024*1024,tooLarge:'分离音频超过 55 MB，请缩短歌曲'});
@@ -71,10 +72,10 @@ export function separationService(root,{beforeStart=()=>{},spawnImpl=spawn}={}){
         await rename(temp,dir);temp=dir;
         signal.throwIfAborted();
         const job={id,state:'running',message:requested.mode==='performance'&&requested.device!=='cpu'?'Demucs 分离中（优先 NVIDIA 显卡），请稍候…':'Demucs 分离中（CPU），请稍候…',progress:.1,dir,child:null};
-        const child=spawnImpl(pythonRuntime.python,[path.join(root,'scripts','separate.py'),path.join(dir,'input.wav'),path.join(dir,'vocals.wav'),path.join(dir,'other.wav')],{cwd:root,windowsHide:true,env:{...pythonRuntime.env,JIANPU_COMPUTE:JSON.stringify(requested),JIANPU_SEPARATION_MODEL:model,TORCH_HOME:torchHome,PYTHONIOENCODING:'utf-8'},stdio:['ignore','pipe','pipe']});job.child=child;
+        const child=spawnManaged(spawnImpl,pythonRuntime.python,[sourcePath(root,'scripts','separate.py'),path.join(dir,'input.wav'),path.join(dir,'vocals.wav'),path.join(dir,'other.wav')],{cwd:root,windowsHide:true,env:{...pythonRuntime.env,JIANPU_COMPUTE:JSON.stringify(requested),JIANPU_SEPARATION_MODEL:model,TORCH_HOME:torchHome,PYTHONIOENCODING:'utf-8'},stdio:['ignore','pipe','pipe']});job.child=child;
         let stderr='';child.stderr.on('data',c=>{stderr=(stderr+c.toString()).slice(-1500);const match=stderr.match(/(\d+)%[^%]*$/);if(match)job.progress=.1+Number(match[1])*.008;});
         child.stdout.on('data',c=>{const message=c.toString().trim();if(message)job.message=message.slice(-150);});
-        child.on('error',()=>{job.state='failed';job.error='无法启动 Python，请重新运行Download-Components.cmd。';current=null;});
+        child.on('error',()=>{job.state='failed';job.error='无法启动 Python，请到组件管理检查音频环境。';current=null;});
         child.on('close',code=>{if(job.state==='cancelled'){}else if(code===0){job.state='done';job.progress=1;job.message='人声分离完成';}else{job.state='failed';job.error='Demucs 分离失败，请检查本地模型、内存或重新安装环境。';}if(current===id)current=null;job.child=null;});
         jobs.set(id,job);current=id;temp=null;
         send(202,{id});

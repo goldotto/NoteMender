@@ -1,3 +1,4 @@
+import {platformPaths} from '../src/platform-paths.mjs';
 import {createHash} from 'node:crypto';
 import {ensurePinnedFile,modelReuseCandidates} from './download-model.mjs';
 import {createReadStream} from 'node:fs';
@@ -8,7 +9,7 @@ import {accelerationEnv} from '../src/compute-runtime.mjs';
 import {ensurePip,fileWithDigest,missingPythonPackages,pythonPackagesReady,pythonProbe,runProcess} from './install-runtime.mjs';
 import {sources} from './download-sources.mjs';
 
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const appRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),root=platformPaths(appRoot).data;
 const runtime=await accelerationEnv(root,'cuda');
 const env=runtime.env;
 const python=runtime.python;
@@ -81,7 +82,7 @@ async function demucsReady(){
     const digest=await sha256(checkpoint);
     if(marker.checkpointFileSHA256&&marker.checkpointFileSHA256!==digest)return false;
     const packages={};
-    const requirements=(await readFile(path.join(root,'requirements-demucs.txt'),'utf8')).split(/\r?\n/).filter(line=>line&&!line.startsWith('#'));
+    const requirements=(await readFile(path.join(appRoot,'requirements-demucs.txt'),'utf8')).split(/\r?\n/).filter(line=>line&&!line.startsWith('#'));
     for(const requirement of requirements){
       const [name,version]=requirement.split('==');
       if(!['torch','torchaudio'].includes(name))packages[name]=version;
@@ -132,11 +133,11 @@ async function download(url,file){
 if(process.argv.includes('--six')||!process.argv.includes('--singing')){
   if(await demucsReady())console.log('htdemucs_6s 的依赖、标记和本地模型完整，直接复用。');
   else{
-    const spec=JSON.parse(await readFile(path.join(root,'scripts/component-models.json'),'utf8')).six;
+    const spec=JSON.parse(await readFile(path.join(appRoot,'scripts/component-models.json'),'utf8')).six;
     const checkpoint=path.join(root,'runtime/models/hub/checkpoints',spec.file);await mkdir(path.dirname(checkpoint),{recursive:true});
     const domestic='https://hf-mirror.com/lainlives/audio-separator-models/resolve/main/'+spec.file,official='https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/'+spec.file;
     await ensurePinnedFile({target:checkpoint,spec,candidates:await modelReuseCandidates(root,'hub/checkpoints/'+spec.file),urls:process.env.NOTEMENDER_DOWNLOAD_REGION==='global'?[official,domestic]:[domestic,official],cwd:root,env});
-    await run(python,[path.join(root,'scripts/separate.py'),'--prepare'],{JIANPU_SEPARATION_MODEL:'htdemucs_6s'});
+    await run(python,[path.join(appRoot,'scripts/separate.py'),'--prepare'],{JIANPU_SEPARATION_MODEL:'htdemucs_6s'});
   }
 }
 
@@ -148,7 +149,7 @@ if(process.argv.includes('--singing')){
     const haveSource=await sourceTreeComplete();
     if(!haveSource){
       await download('https://codeload.github.com/RickyL-2000/ROSVOT/zip/refs/heads/main',archive);
-      await run(python,[path.join(root,'scripts/extract-candidate-archive.py'),archive,sourceDirectory,'--strip-root']);
+      await run(python,[path.join(appRoot,'scripts/extract-candidate-archive.py'),archive,sourceDirectory,'--strip-root']);
     }
     const singingEnv={...env,PYTHONPATH:[singingDependencies,env.PYTHONPATH].filter(Boolean).join(path.delimiter)};
     let installed=await pythonPackagesReady({python,expected:singingPackages,modules:singingModules,cwd:sourceDirectory,env:singingEnv});
@@ -169,11 +170,11 @@ if(process.argv.includes('--singing')){
     const haveCheckpoints=await checkpointsPresent();
     if(!haveCheckpoints){
       if(!supplied)try{await access(checkpointZip);}catch{await run(python,['-m','gdown','1JNtNT37KiLq9uFQqHk7JFs-3trxd3bRh','-O',checkpointZip],{PYTHONPATH:singingEnv.PYTHONPATH});}
-      await run(python,[path.join(root,'scripts/extract-candidate-archive.py'),checkpointZip,sourceDirectory],{PYTHONPATH:singingEnv.PYTHONPATH});
+      await run(python,[path.join(appRoot,'scripts/extract-candidate-archive.py'),checkpointZip,sourceDirectory],{PYTHONPATH:singingEnv.PYTHONPATH});
     }
     for(const checkpoint of singingCheckpoints)await access(path.join(sourceDirectory,'checkpoints',checkpoint));
     await run(python,['-c',"import wave,sys; f=wave.open(sys.argv[1],'wb'); f.setparams((1,2,22050,0,'NONE','not compressed')); f.writeframes(bytes(22050*2)); f.close()",path.join(singingDirectory,'smoke.wav')]);
-    await run(python,[path.join(root,'scripts/singing_analysis.py'),path.join(singingDirectory,'smoke.wav'),path.join(singingDirectory,'smoke.json')],{PYTHONPATH:singingEnv.PYTHONPATH});
+    await run(python,[path.join(appRoot,'scripts/singing_analysis.py'),path.join(singingDirectory,'smoke.wav'),path.join(singingDirectory,'smoke.json')],{PYTHONPATH:singingEnv.PYTHONPATH});
     const fingerprints={source:haveSource?await sourceTreeFingerprint(sourceDirectory):await sha256(archive)};
     for(const name of singingCheckpoints)fingerprints[name]=await sha256(path.join(sourceDirectory,'checkpoints',name));
     const report=JSON.parse(await readFile(path.join(singingDirectory,'smoke.json'),'utf8'));

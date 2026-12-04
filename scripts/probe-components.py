@@ -34,7 +34,8 @@ def probe(request):
             import torch
             if metadata.version('demucs') != '4.0.1' or metadata.version('librosa') != '0.11.0' or metadata.version('numpy') != '1.26.4':
                 raise ValueError('音频依赖版本与此版本不兼容')
-            if torch.__version__ not in ('2.5.1+cpu', '2.7.1+cu128') or metadata.version('torchaudio') != torch.__version__:
+            versions = ('2.5.1+cpu', '2.7.1+cu128') if sys.platform == 'win32' else ('2.5.1', '2.5.1+cpu')
+            if torch.__version__ not in versions or metadata.version('torchaudio') != torch.__version__:
                 raise ValueError('Torch／torchaudio 版本不兼容')
             if component == 'audio-env':
                 result.update(ready=True, torchVersion=torch.__version__, crepe=importlib.util.find_spec('torchcrepe') is not None)

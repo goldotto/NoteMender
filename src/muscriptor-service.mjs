@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {spawn} from 'node:child_process';
 import {mkdir,mkdtemp,open,readFile,writeFile,rename,rm,stat} from 'node:fs/promises';
 import {isWave,writeAudioInput} from './audio-io.mjs';
@@ -5,11 +6,11 @@ import path from 'node:path';
 import {muscriptorRuntime,inspectMuscriptor} from './muscriptor-runtime.mjs';
 import {runProbe} from './component-discovery.mjs';
 import {requestCompute} from './compute-runtime.mjs';
-import {terminateProcess} from './process-control.mjs';
-import {MU_MODEL_IDS,MUSCRIPTOR_PRECISIONS,muModel,muPrecisionPlan,muVariantFromModel} from '../public/muscriptor-spec.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
+import {MU_MODEL_IDS,MUSCRIPTOR_DEVICES,MUSCRIPTOR_PRECISIONS,muModel,muPrecisionPlan,muVariantFromModel} from '../public/muscriptor-spec.mjs';
 
 export function validateMuResult(value,duration){
-  if(!value||!Array.isArray(value.notes)||value.notes.length>150000||!['cpu','cuda'].includes(value.device)||!['fp32','fp16','bf16'].includes(value.precision)||(value.device==='cpu'&&value.precision!=='fp32'))throw Error('MuScriptor 返回结果无效');
+  if(!value||!Array.isArray(value.notes)||value.notes.length>150000||!MUSCRIPTOR_DEVICES.slice(1).includes(value.device)||!['fp32','fp16','bf16'].includes(value.precision)||(value.device==='cpu'&&value.precision!=='fp32'))throw Error('MuScriptor 返回结果无效');
   const ids=new Set();for(const n of value.notes){if(!/^[a-zA-Z0-9-]{1,80}$/.test(n.id)||ids.has(n.id)||!Number.isInteger(n.midi)||n.midi<0||n.midi>127||!Number.isFinite(n.start)||!Number.isFinite(n.end)||n.start<0||n.end<=n.start||n.end>duration+.05||typeof n.instrument!=='string'||n.instrument.length>80)throw Error('MuScriptor 音符证据无效');ids.add(n.id);}
   return value;
 }
@@ -34,7 +35,7 @@ export async function muWavDuration(file,size,header){
   if(!format||format.pcm!==1||format.channels!==1||format.rate!==16000||format.bits!==16||!length||length%2)throw Error('需要 16000Hz 单声道 PCM16 WAV');
   const duration=length/32000;if(duration>3600)throw Error('MuScriptor 一次最多 60 分钟');return duration;
 }
-export function muscriptorService(root,{spawnImpl=spawn,beforeStart=async()=>{},inspect=inspectMuscriptor,runtimeFor=muscriptorRuntime,probe=runProbe}={}){
+export function muscriptorService(root,{spawnImpl=spawn,beforeStart=async()=>{},inspect=inspectMuscriptor,runtimeFor=muscriptorRuntime,probe=runProbe,platform=process.platform}={}){
   let current=null,child=null;const cache=path.join(root,'runtime','muscriptor','cache');
   const handler=async(req,res,url,send,token)=>{
     if(!url.pathname.startsWith('/api/muscriptor/'))return false;
@@ -63,25 +64,33 @@ export function muscriptorService(root,{spawnImpl=spawn,beforeStart=async()=>{},
     try{
       const requestedPrecision=url.searchParams.get('precision')||'auto';
       if(!MUSCRIPTOR_PRECISIONS.includes(requestedPrecision))throw Error('MuScriptor 精度选项无效');
+      const backend=url.searchParams.get('backend')||'auto';
+      if(!MUSCRIPTOR_DEVICES.includes(backend)||backend==='mps'&&platform!=='darwin'||backend==='rocm'&&platform!=='linux'||backend==='cuda'&&platform!=='win32')throw Error('当前系统不支持所选 MuScriptor 后端');
       await beforeStart();signal.throwIfAborted();
-      const config=requestCompute(url),runtime=await runtimeFor(root,{device:config.device,variant}),checked=await inspect(root,runtime,{run:probe,signal});
+      const config=requestCompute(url);
+      const device=backend==='auto'?(platform==='win32'&&config.mode==='performance'&&config.device!=='cpu'?'cuda':'cpu'):backend;
+      const experimental=device==='mps'||device==='rocm';
+      const runtime=await runtimeFor(root,{device:platform==='win32'&&backend==='auto'?config.device:device,variant}),checked=await inspect(root,runtime,{run:probe,signal});
       if(!checked.ready)throw Error(checked.reason||'请在组件管理安装 '+name);
+      if(experimental&&!checked.backendReady)throw Error(device.toUpperCase()+' 未通过本机运算检查。请核对环境，或选择 CPU 重试同一模型。');
       await mkdir(cache,{recursive:true});temp=await mkdtemp(path.join(cache,'task-'));const input=path.join(temp,'input.wav'),output=path.join(temp,'result.json');
       const {hash,size,header}=await writeAudioInput(req,input,{signal,limit:116*1024*1024,tooLarge:'MuScriptor 音频过大，请缩短范围'});
       const duration=await muWavDuration(input,size,header);
-      const device=config.device==='cpu'||config.mode!=='performance'?'cpu':'cuda';let fallbackReason=null,result,skipCuda=false;
+      let fallbackReason=null,result,skipCuda=false;
       for(const {device:actual,precision} of muPrecisionPlan(device,requestedPrecision)){
         if(skipCuda&&actual==='cuda')continue;
-        signal.throwIfAborted();const key=hash.copy().update(JSON.stringify({model:spec.sha256,version:spec.version,adapter:spec.adapterVersion,torch:checked.torchVersion,device:actual,precision,threads:config.threads})).digest('hex'),file=path.join(cache,key+'.json');
+        const hardware=experimental?{hip:checked.hipVersion,deviceName:checked.deviceName,platform}:null;
+        signal.throwIfAborted();const key=hash.copy().update(JSON.stringify({model:spec.sha256,version:spec.version,adapter:spec.adapterVersion,torch:checked.torchVersion,device:actual,precision,threads:config.threads,...hardware})).digest('hex'),file=path.join(cache,key+'.json');
         try{const value=validateMuResult(JSON.parse(await readFile(file,'utf8')),duration);if(value.device!==actual||value.precision!==precision||((value.variant??muVariantFromModel(value.model))??'large')!==variant)throw Error('结果后端、精度或模型不匹配');await stat(path.join(cache,key+'.mid'));result={...value,model:name,variant,analysisId:key,cacheHit:true,fallbackReason,requestedPrecision};break;}catch(error){if(error.code!=='ENOENT')await rm(file,{force:true});}
         current={variant,stage:'加载 '+name+' · '+precision.toUpperCase()+' · '+actual,progress:.01};
         const exit=await new Promise((resolve,reject)=>{
-          child=spawnImpl(runtime.python,[path.join(root,'scripts','muscriptor_analysis.py'),'--input',input,'--output',output,'--variant',variant,'--model',path.join(runtime.directory,'model.safetensors'),'--device',actual,'--precision',precision,'--threads',String(config.threads)],{cwd:root,windowsHide:true,env:runtime.env,stdio:['ignore','pipe','pipe']});let error='',lines='';
+          child=spawnManaged(spawnImpl,runtime.python,[sourcePath(root,'scripts','muscriptor_analysis.py'),'--input',input,'--output',output,'--variant',variant,'--model',path.join(runtime.directory,'model.safetensors'),'--device',actual,'--precision',precision,'--threads',String(config.threads)],{cwd:root,windowsHide:true,env:runtime.env,stdio:['ignore','pipe','pipe']});let error='',lines='';
           child.stderr.on('data',c=>error=(error+c).slice(-1800));child.stdout.on('data',c=>{lines+=c;const parts=lines.split('\n');lines=parts.pop();for(const line of parts)try{const value=JSON.parse(line);if(typeof value.stage==='string'&&Number.isFinite(value.progress))current={variant,stage:value.stage.slice(0,160),progress:Math.max(0,Math.min(1,value.progress))};}catch{}});
           child.once('error',reject);child.once('close',code=>{child=null;resolve({code,error});});
         });signal.throwIfAborted();
         if(exit.code===42&&actual==='cuda'){skipCuda=true;fallbackReason=[fallbackReason,'NVIDIA 显卡不可用或显存不足，已改用 CPU 运行同一 '+variant+' 模型'].filter(Boolean).join('；');current={variant,stage:fallbackReason,progress:0};continue;}
-        if(exit.code===43&&actual==='cuda'&&precision!=='fp32'){fallbackReason=precision.toUpperCase()+' 不受支持或数值计算失败，已改用 FP32 运行同一 '+variant+' 模型';current={variant,stage:fallbackReason,progress:0};continue;}
+        if(exit.code===42&&experimental)throw Error(actual.toUpperCase()+' 推理失败，请检查显存和驱动，或选择 CPU 重试同一模型。'+(exit.error?' '+exit.error.trim():''));
+        if(exit.code===43&&actual!=='cpu'&&precision!=='fp32'){fallbackReason=precision.toUpperCase()+' 不受支持或数值计算失败，已改用 FP32 运行同一 '+variant+' 模型';current={variant,stage:fallbackReason,progress:0};continue;}
         if(exit.code!==0)throw Error(exit.error||'MuScriptor 分析失败');
         const value=validateMuResult(JSON.parse(await readFile(output,'utf8')),duration);if(value.device!==actual||value.precision!==precision)throw Error('MuScriptor 实际设备或精度与请求不一致');
         if((value.variant??muVariantFromModel(value.model)??'large')!==variant)throw Error('MuScriptor 实际模型与请求不一致');

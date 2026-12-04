@@ -1,3 +1,5 @@
+import {spawnManaged,terminateProcess} from './process-control.mjs';
+import {sourcePath} from './platform-paths.mjs';
 import {spawn} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,writeFile,rename,unlink,rmdir,readdir,stat} from 'node:fs/promises';
 import path from 'node:path';
@@ -14,9 +16,9 @@ export async function runPitchAnalysis(root,bytes,engine,options={},signal){
   try{
     await writeFile(input,bytes);
     await new Promise((resolve,reject)=>{
-      const child=spawn(python,[path.join(root,'scripts','pitch_analysis.py'),input,output,engine,String(options.minMidi??45),String(options.maxMidi??88)],{windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+      const child=spawnManaged(spawn,python,[sourcePath(root,'scripts','pitch_analysis.py'),input,output,engine,String(options.minMidi??45),String(options.maxMidi??88)],{windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,PYTHONIOENCODING:'utf-8'}});
       let message='',timedOut=false;child.stderr.on('data',c=>message=(message+c.toString()).slice(-1500));
-      const abort=()=>child.kill(),timer=setTimeout(()=>{timedOut=true;abort();},180000);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+      const abort=()=>terminateProcess(child),timer=setTimeout(()=>{timedOut=true;abort();},180000);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
       const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};
       child.once('error',e=>{cleanup();reject(Error('无法启动本机音高分析：'+e.message));});
       child.once('close',code=>{cleanup();code===0&&!signal?.aborted?resolve():reject(Error(signal?.aborted?'分析已取消':timedOut?'本机音高分析超时':message.trim()||'音高分析失败'));});

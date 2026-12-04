@@ -29,11 +29,11 @@ export async function ensurePinnedFile({target,spec,candidates=[],urls=[],env=pr
     const host=new URL(url).hostname;if(new URL(url).protocol!=='https:')throw Error('下载源必须使用 HTTPS');
     log('下载 '+path.basename(target)+' · '+host);
     try{
-      const args=['--silent','--show-error','--fail','--location','--retry','1','--connect-timeout','15','--max-time',String(maxTime),'--speed-time','60','--speed-limit','1024','--output',partial,'--write-out','\n%{http_code}'];
-      let result=await run('curl.exe',[...args,'--continue-at','-',url],{cwd,env,stdio:'pipe'});
+      const args=['--silent','--show-error','--fail','--location','--proto-redir','=https','--retry','1','--connect-timeout','15','--max-time',String(maxTime),'--speed-time','60','--speed-limit','1024','--output',partial,'--write-out','\n%{http_code}'];
+      let result=await run(process.platform==='win32'?'curl.exe':'curl',[...args,'--continue-at','-',url],{cwd,env,stdio:'pipe'});
       if(result.code===33||(result.code===22&&String(result.stdout).trim().endsWith('416'))){
         if(await verifiedDownload(partial,spec)){await rename(partial,target);return target;}
-        result=await run('curl.exe',[...args,url],{cwd,env,stdio:'pipe'});
+        result=await run(process.platform==='win32'?'curl.exe':'curl',[...args,url],{cwd,env,stdio:'pipe'});
       }
       if(result.code!==0)throw Error((result.stderr||'curl 退出码 '+result.code).trim().slice(-350));
       if(!await verifiedDownload(partial,spec)){await unlink(partial).catch(()=>{});throw Error('文件大小或 SHA-256 校验失败');}

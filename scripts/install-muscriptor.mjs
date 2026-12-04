@@ -1,3 +1,4 @@
+import {platformPaths} from '../src/platform-paths.mjs';
 import {mkdir,readFile,writeFile,rename,stat,open,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import {runProbe} from '../src/component-discovery.mjs';
 import {ensurePinnedFile,verifiedDownload} from './download-model.mjs';
 import {ensurePip,runProcess} from './install-runtime.mjs';
 
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const appRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),root=platformPaths(appRoot).data;
 const progress=(stage,value)=>console.log(JSON.stringify({stage,progress:value}));
 // No credential is persisted, included in arguments, or printed in installer logs.
 export async function downloadWeights(target,{token=process.env.NOTEMENDER_HF_TOKEN,fetchImpl=fetch,onProgress=progress,signal,spec=MUSCRIPTOR}={}){
@@ -41,11 +42,12 @@ export async function installMuscriptor({dependenciesOnly=false,variant=process.
   const spec=muModel(variant),token=process.env.NOTEMENDER_HF_TOKEN;
   delete process.env.NOTEMENDER_HF_TOKEN;
   if(!dependenciesOnly&&process.env.NOTEMENDER_MUSCRIPTOR_TERMS!=='accepted')throw Error('请先阅读并接受 '+spec.name+' 的非商用许可和附加使用条款');
-  const runtime=await muscriptorRuntime(root,{localOnly:true,variant:spec.variant}),directory=runtime.directory;
+  const backend=dependenciesOnly&&process.argv.includes('--rocm')?'rocm':'auto';
+  const runtime=await muscriptorRuntime(root,{localOnly:true,device:backend,variant:spec.variant}),directory=runtime.directory;
   await mkdir(directory,{recursive:true});await mkdir(runtime.dependencies,{recursive:true});
-  const env={...runtime.env,HF_HUB_OFFLINE:'0'},python=runtime.python;
+  const env={...runtime.env,HF_HUB_OFFLINE:'0',...(backend==='rocm'?{NOTEMENDER_READONLY_PYTHON:'1'}:{})},python=runtime.python;
   progress('复用已有 Python / PyTorch，检查推理依赖',.01);
-  const torch=await runProbe(python,['-c','import torch; from packaging.version import Version; assert Version(torch.__version__.split("+")[0])>=Version("2.3"); print(torch.__version__)'],{cwd:root,env});
+  const torch=await runProbe(python,['-c','import torch; assert tuple(map(int,torch.__version__.split(".")[:2])) >= (2,3); print(torch.__version__)'],{cwd:root,env});
   if(torch.code!==0)throw Error('需要已有 PyTorch 2.3 或更新环境，请先安装或复用“CPU 音频环境”');
   const region=process.env.NOTEMENDER_DOWNLOAD_REGION,index=region==='global'?'https://pypi.org/simple':'https://pypi.tuna.tsinghua.edu.cn/simple';
   // Scoped dependencies only: never upgrade or install torch into the reused environment.

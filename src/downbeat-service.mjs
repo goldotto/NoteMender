@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
@@ -21,7 +22,7 @@ async function scan(root,bytes,signal){
     await writeFile(audio,bytes,{signal});
     signal.throwIfAborted();
     const stdout=await new Promise((resolve,reject)=>{
-      const child=execFile(python,[path.join(root,'scripts','measure-downbeats.py'),audio,model,path.join(home,'python')],{
+      const child=execFile(python,[sourcePath(root,'scripts','measure-downbeats.py'),audio,model,path.join(home,'python')],{
         timeout:180000,maxBuffer:512*1024,windowsHide:true,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1',OMP_NUM_THREADS:'4',MKL_NUM_THREADS:'4'}
       },(error,output)=>{
         signal.removeEventListener('abort',stop);

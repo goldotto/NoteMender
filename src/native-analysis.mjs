@@ -3,7 +3,8 @@ import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {accelerationEnv} from './compute-runtime.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {sourcePath} from './platform-paths.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 // One reusable process per execution configuration. Cancellation discards it so no
 // abandoned Python computation survives an HTTP disconnect.
 export class NativeAnalysis {
@@ -18,7 +19,7 @@ export class NativeAnalysis {
     const key=JSON.stringify({python:runtime.python,directory:runtime.directory,modelFile:runtime.modelFile,threads:config.threads||0});
     if(this.child&&this.key===key)return;
     await this.stop();
-    const child=this.spawnImpl(runtime.python,[path.join(this.root,'scripts/native_analysis.py'),'--serve',String(config.threads||0)],{cwd:this.root,windowsHide:true,env:runtime.env,stdio:['pipe','pipe','pipe']});
+    const child=spawnManaged(this.spawnImpl,runtime.python,[sourcePath(this.root,'scripts/native_analysis.py'),'--serve',String(config.threads||0)],{cwd:this.root,windowsHide:true,env:runtime.env,stdio:['pipe','pipe','pipe']});
     this.child=child;this.key=key;let output='',error='';
     child.stderr.on('data',chunk=>{error=(error+chunk).slice(-3000);});
     child.stdout.on('data',chunk=>{

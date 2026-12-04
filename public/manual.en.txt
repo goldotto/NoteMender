@@ -18,6 +18,8 @@ The app runs in a browser connected to a local Node.js service. Recognition uses
 
 Use your installed NoteMender launcher. Keep the service running while using its browser page. Use the same local address and port to retain access to browser autosaves and pending candidates.
 
+On Apple silicon (macOS 15+) and Ubuntu 24.04 x64, launch the internal build from the applications menu. Use Components to add Basic Pitch, the CPU audio environment and any stem-separation models. MuScriptor defaults to CPU on these systems. Apple Metal (MPS) and Linux AMD ROCm are experimental choices requiring hardware validation. See docs/跨平台安装.md for setup. Save your project and stop the background service before installing a platform update.
+
 Open Components to inspect actual installed or reused components. Reused external environments must remain at their existing location. Installation is confined to the program's runtime directory; it should not replace system Python or GPU drivers. NVIDIA acceleration requires compatible hardware, drivers and validated execution paths. Installed does not mean every model path is qualified for acceleration.
 
 Choose English or Simplified Chinese in the top bar. This is a preference for this browser, not a project setting. Changing the interface language does not translate song names, lyrics, filenames or your own text. Original diagnostic details and recognition results may retain their source language.

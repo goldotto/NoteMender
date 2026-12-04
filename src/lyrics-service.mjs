@@ -1,10 +1,11 @@
+import {sourcePath} from './platform-paths.mjs';
 import {readFile,writeFile,mkdir,mkdtemp,rm,access} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {accelerationEnv} from './compute-runtime.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 import {componentLocation} from './component-discovery.mjs';
 export function validateLyricRequest(body){
   if(!body||!/^[a-f0-9]{64}$/.test(body.resourceId||''))throw Error('音频资源无效');
@@ -40,7 +41,7 @@ export function lyricsService(root,{canStart=()=>true,beforeStart=async()=>{},sp
       const selected=await componentLocation(root,'lyrics');await writeFile(request,JSON.stringify({...params,kind,input:path.join(resourceRoot,'audio.wav'),origin:metadata.audioStart,directory: selected.directory,marker:selected.metadata,modelPaths:selected.modelPaths,output}));
       const runtime=await accelerationEnv(root,'auto'),env={...runtime.env,PYTHONPATH:[selected.dependencies,selected.overlay,runtime.env.PYTHONPATH].filter(Boolean).join(path.delimiter),HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',HF_HOME:path.join(directory,'hf-cache')};
       controller.signal.throwIfAborted();
-      await new Promise((resolve,reject)=>{let errors='',lines='';child=spawnImpl(selected.external?selected.python:runtime.python,[path.join(root,'scripts','qwen_lyrics_analysis.py'),request],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});child.stderr.on('data',c=>errors=(errors+c).slice(-3000));child.stdout.on('data',c=>{lines+=c;const parts=lines.split('\n');lines=parts.pop();for(const part of parts)try{const p=JSON.parse(part);if(p.stage&&Number.isFinite(p.progress))current={stage:p.stage,progress:Math.max(0,Math.min(1,p.progress))};}catch{}});child.once('error',reject);child.once('close',code=>code===0&&!controller.signal.aborted?resolve():reject(controller.signal.aborted?new DOMException('歌词分析已取消','AbortError'):Error(errors||'Qwen 歌词分析失败')));});
+      await new Promise((resolve,reject)=>{let errors='',lines='';child=spawnManaged(spawnImpl,selected.external?selected.python:runtime.python,[sourcePath(root,'scripts','qwen_lyrics_analysis.py'),request],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});child.stderr.on('data',c=>errors=(errors+c).slice(-3000));child.stdout.on('data',c=>{lines+=c;const parts=lines.split('\n');lines=parts.pop();for(const part of parts)try{const p=JSON.parse(part);if(p.stage&&Number.isFinite(p.progress))current={stage:p.stage,progress:Math.max(0,Math.min(1,p.progress))};}catch{}});child.once('error',reject);child.once('close',code=>code===0&&!controller.signal.aborted?resolve():reject(controller.signal.aborted?new DOMException('歌词分析已取消','AbortError'):Error(errors||'Qwen 歌词分析失败')));});
       const result=JSON.parse(await readFile(output,'utf8'));controller.signal.throwIfAborted();const record={...result,identity:{...identity,actualDevice:result.device},cacheHit:false};if(result.device===params.device)await writeFile(file,JSON.stringify(record));finished=true;send(200,record);
     }catch(error){finished=true;if(!res.destroyed)send(400,{error:error.code==='ENOENT'?'音频资源缺失，请重新导入':error.message});}
     finally{res.off('close',onClose);if(ownsTask){if(child)await terminateProcess(child);child=null;current=null;}if(temp)await rm(temp,{recursive:true,force:true});}return true;

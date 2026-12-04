@@ -1,21 +1,22 @@
+import {sourcePath} from './platform-paths.mjs';
 import {access,readFile,readdir,stat} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {pythonFor} from './python-runtime.mjs';
 import {componentBinding,audioRuntime} from './component-config.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 import {accelerationEnv} from './compute-runtime.mjs';
 import {muscriptorRuntime,inspectMuscriptor} from './muscriptor-runtime.mjs';
 import {soundfontLocation,inspectSoundfont} from './soundfonts.mjs';
 import {browserModelDirectory,inspectBrowserModel} from './browser-model.mjs';
 
 // Model hashes are read from the pinned package manifest, rather than trusting a ready marker.
-export async function modelSpecs(root){return JSON.parse(await readFile(path.join(root,'scripts','component-models.json'),'utf8'));}
+export async function modelSpecs(root){return JSON.parse(await readFile(sourcePath(root,'scripts','component-models.json'),'utf8'));}
 async function exists(file){try{await access(file);return true;}catch{return false;}}
 export function runProbe(command,args,{cwd,env=process.env,signal,timeout=60000,spawnImpl=spawn}={}){
   return new Promise((resolve,reject)=>{
-    const child=spawnImpl(command,args,{cwd,env,windowsHide:true,stdio:['ignore','pipe','pipe']});let stdout='',stderr='',ended=false;
+    const child=spawnManaged(spawnImpl,command,args,{cwd,env,windowsHide:true,stdio:['ignore','pipe','pipe']});let stdout='',stderr='',ended=false;
     const abort=()=>terminateProcess(child).catch(()=>{}),timer=setTimeout(abort,timeout);signal?.addEventListener('abort',abort,{once:true});
     child.stdout.on('data',chunk=>stdout=(stdout+chunk).slice(-65536));child.stderr.on('data',chunk=>stderr=(stderr+chunk).slice(-2000));
     const cleanup=()=>{ended=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);};
@@ -48,7 +49,7 @@ export async function componentLocation(root,id,{localOnly=false,variant}={}){
     return {python:binding?.python||python,directory,external:Boolean(binding)};
   }
   if(id==='lyrics'){
-    const directory=binding?.directory||path.join(root,'runtime','lyrics-qwen'),models=JSON.parse(await readFile(path.join(root,'scripts','qwen-download-manifest.json'),'utf8'));
+    const directory=binding?.directory||path.join(root,'runtime','lyrics-qwen'),models=JSON.parse(await readFile(sourcePath(root,'scripts','qwen-download-manifest.json'),'utf8'));
     return {python:binding?.python||python,directory,dependencies:binding?binding.dependencies:path.join(directory,'dependencies'),overlay:binding?.overlay,metadata:binding?.metadata,modelPaths:binding?.modelPaths||Object.fromEntries(Object.entries(models).map(([key,spec])=>[key,path.join(directory,'models',spec.folder)])),external:Boolean(binding)};
   }
   if(id==='singing'){
@@ -63,11 +64,11 @@ export async function inspectComponent(root,id,location,{deep=false,signal,run=r
   if(id.startsWith('sound-'))return inspectSoundfont(root,id,location);
   const details={...location,component:id,deep};
   if(id==='audio'||id==='six')details.model=(await modelSpecs(root))[id];
-  if(id==='lyrics'){details.models=JSON.parse(await readFile(path.join(root,'scripts','qwen-download-manifest.json'),'utf8'));details.lock=JSON.parse(await readFile(path.join(root,'scripts','qwen-lyrics-dependencies.lock.json'),'utf8'));}
+  if(id==='lyrics'){details.models=JSON.parse(await readFile(sourcePath(root,'scripts','qwen-download-manifest.json'),'utf8'));details.lock=JSON.parse(await readFile(sourcePath(root,'scripts','qwen-lyrics-dependencies.lock.json'),'utf8'));}
   const overlays=[id==='lyrics'?location.dependencies:null,id==='singing'?path.join(location.directory,'dependencies'):null,location.overlay,(['cpu','gpu'].includes(id)?location.directory:null)].filter(Boolean);
   try{
     if(!await exists(location.python))return {ready:false,reason:'Python 运行环境尚未安装'};
-    const result=await run(location.python,[path.join(root,'scripts','probe-components.py'),JSON.stringify(details)],{cwd:root,signal,env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONPATH:[...overlays,process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONNOUSERSITE:'1'}});
+    const result=await run(location.python,[sourcePath(root,'scripts','probe-components.py'),JSON.stringify(details)],{cwd:root,signal,env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONPATH:[...overlays,process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONNOUSERSITE:'1'}});
     if(result.code!==0)return {ready:false,reason:result.stderr?.trim()||'组件启动失败'};
     return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
   }catch(error){if(signal?.aborted)throw error;return {ready:false,reason:error.message};}
@@ -75,6 +76,18 @@ export async function inspectComponent(root,id,location,{deep=false,signal,run=r
 export async function discoverPython({consent=false,folder=null,run=runProbe}={}){
   if(consent!==true)throw Error('请先允许扫描本机已有环境');
   const candidates=new Set();
+  if(process.platform!=='win32'){
+    const directories=folder
+      ?['','bin','.venv/bin','runtime/python/bin'].map(relative=>path.resolve(folder,relative))
+      :[process.env.VIRTUAL_ENV,process.env.CONDA_PREFIX].filter(Boolean).map(prefix=>path.join(prefix,'bin')).concat((process.env.PATH||'').split(path.delimiter));
+    for(const directory of directories.filter(value=>path.isAbsolute(value))){
+      for(const executable of ['python3.11','python3','python']){
+        const file=path.join(directory,executable);
+        if(await exists(file))candidates.add(file);
+      }
+    }
+    return [...candidates].slice(0,40);
+  }
   function add(value){if(typeof value==='string'&&path.isAbsolute(value)&&path.basename(value).toLowerCase()==='python.exe')candidates.add(path.resolve(value));}
   if(folder){const base=path.resolve(folder);for(const relative of ['runtime/python/python.exe','.venv/Scripts/python.exe','python.exe','Scripts/python.exe'])add(path.join(base,relative));}
   else{
@@ -95,7 +108,7 @@ export async function knownModelHomes(root,folder){
   return [...new Set(result)];
 }
 export async function knownQwenPaths(root,folder){
-  const manifest=JSON.parse(await readFile(path.join(root,'scripts','qwen-download-manifest.json'),'utf8')),directory=path.join(folder?path.resolve(folder):root,'runtime','lyrics-qwen');
+  const manifest=JSON.parse(await readFile(sourcePath(root,'scripts','qwen-download-manifest.json'),'utf8')),directory=path.join(folder?path.resolve(folder):root,'runtime','lyrics-qwen');
   const paths=Object.fromEntries(Object.entries(manifest).map(([key,spec])=>[key,path.join(directory,'models',spec.folder)]));
   if(!folder){
     const cache=process.env.HF_HUB_CACHE||path.join(process.env.HF_HOME||path.join(os.homedir(),'.cache','huggingface'),'hub');

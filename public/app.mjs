@@ -103,6 +103,14 @@ try{const saved=localStorage.getItem(MU_MODEL_KEY);if(MU_MODEL_IDS.includes(save
 try{$('muPrecision').value=normalizeMuPrecision(localStorage.getItem(MU_PRECISION_KEY));}catch{}
 on('muPrecision','change',()=>{try{localStorage.setItem(MU_PRECISION_KEY,normalizeMuPrecision($('muPrecision').value));}catch{}});
 try{const saved=normalizeCompute(JSON.parse(localStorage.getItem(COMPUTE_KEY)||'{}'));$('computeMode').value=saved.mode;$('computeDevice').value=saved.device;$('computeThreads').value=saved.threads;}catch{}
+const muBackends={win32:'cuda',darwin:'mps',linux:'rocm'};
+const muBackendKey='notemender-mu-backend';
+const selectedMuBackend=()=>$('muBackend').value||'auto';
+on('muBackend','change',()=>{try{localStorage.setItem(muBackendKey,selectedMuBackend());}catch{}});
+function configureMuBackends(platform){
+  for(const option of $('muBackend').options)if(!['auto','cpu'].includes(option.value))option.disabled=option.hidden=option.value!==muBackends[platform];
+  try{const saved=localStorage.getItem(muBackendKey);if([...$('muBackend').options].some(option=>option.value===saved&&!option.disabled))$('muBackend').value=saved;}catch{}
+}
 const selectedCompute=()=>normalizeCompute({mode:$('computeMode').value,device:$('computeDevice').value,threads:$('computeThreads').value},computeStatus?.logicalCores||1024);
 function renderCompute(){
   $('computeAdvanced').hidden=$('computeMode').value!=='performance';
@@ -960,7 +968,7 @@ async function loadMuSource({audio,origin,from,to,source,task,label,recordAudit=
   const tick=async()=>{try{const response=await fetch('/api/muscriptor/status',{headers:{'X-Studio-Token':token},signal:task.controller.signal});if(response.ok){const state=await response.json();if(state.job)progress(task.workerBase||0,label+' · '+state.job.stage);}}catch{}finally{if(polling&&!task.controller.signal.aborted)poll=setTimeout(tick,900);}};
   progress(task.workerBase||0,label+' · '+MU_MODELS[task.muVariant].name);poll=setTimeout(tick,900);
   let result;const started=performance.now();
-  try{const response=await fetch('/api/muscriptor/analyse?'+computeQuery(task.execution)+'&precision='+task.muPrecision+'&variant='+task.muVariant,{method:'POST',headers:{'X-Studio-Token':token},body:wavBytes(samples,16000),signal:task.controller.signal});result=await response.json();if(!response.ok)throw Error(result.error||'MuScriptor 分析失败');}
+  try{const response=await fetch('/api/muscriptor/analyse?'+computeQuery(task.execution)+'&backend='+(task.muBackend||'auto')+'&precision='+task.muPrecision+'&variant='+task.muVariant,{method:'POST',headers:{'X-Studio-Token':token},body:wavBytes(samples,16000),signal:task.controller.signal});result=await response.json();if(!response.ok)throw Error(result.error||'MuScriptor 分析失败');}
   finally{polling=false;clearTimeout(poll);}
   task.controller.signal.throwIfAborted();
   task.muRuns||=[];task.muRuns.push({source,from,to,variant:result.variant,analysisId:result.analysisId,device:result.device,precision:result.precision,cacheHit:Boolean(result.cacheHit),elapsedMs:performance.now()-started});
@@ -1014,7 +1022,7 @@ function createRecognitionTask(recognitionMode){
   const mu=recognitionMode==='muscriptor';
   return {recognitionMode,cancelled:false,controller:new AbortController(),stitchDecisions:[],
     separate:!mu&&$('autoSeparate').checked,singingFine:!mu&&$('singingFine').checked,
-    muVariant:selectedMuVariant(),muPrecision:normalizeMuPrecision($('muPrecision').value),lyricAssist:$('lyricAssist').checked,lyricLanguage:$('lyricsLanguage').value,
+    muVariant:selectedMuVariant(),muBackend:selectedMuBackend(),muPrecision:normalizeMuPrecision($('muPrecision').value),lyricAssist:$('lyricAssist').checked,lyricLanguage:$('lyricsLanguage').value,
     selectedMu:new Map(),started:performance.now()};
 }
 async function prepareRecognitionSeparation(task){
@@ -1215,7 +1223,7 @@ async function generateDraftMuTrack(input){
   const resourceId=requested?requested.resourceId:selected?.resourceId;
   const resource=resourceId?audioResources.find(r=>r.id===resourceId):null;
   if(resourceId&&(!resource||resource.source!==source))throw Error('当前候选的实际音频资源已缺失或不匹配，请先恢复工程音频或重新分轨');
-  const button=$('generateMuTrack'),task={controller:new AbortController(),cancelled:false,muVariant,muPrecision:normalizeMuPrecision($('muPrecision').value),started:performance.now(),muRange:{from:section.audioStart,to:section.audioEnd}};
+  const button=$('generateMuTrack'),task={controller:new AbortController(),cancelled:false,muVariant,muBackend:selectedMuBackend(),muPrecision:normalizeMuPrecision($('muPrecision').value),started:performance.now(),muRange:{from:section.audioStart,to:section.audioEnd}};
   job=task;button.disabled=true;button.textContent='正在生成 MuScriptor…';$('cancelMuTrack').hidden=false;setBusy(true,'生成当前段落与音轨的 MuScriptor 候选');
   try{
     await prepareCompute(task);
@@ -1280,7 +1288,7 @@ async function retryMuReview(info,point,input,controller){
   const stillCurrent=()=>localDraftBase===base&&sourceRevision===revision&&currentDraftSection()?.id===section.id&&currentDraftVariant(section)===active&&localDraftVariants.includes(candidate)&&$('localDraftDialog').open;
   if(!stillCurrent())throw Error('请选择被检查的候选后重试');
   const muVariant=candidate.muVariant??'large';requireRecognitionComponent('muscriptor',muVariant);
-  const task={controller,cancelled:false,muVariant,muPrecision:normalizeMuPrecision($('muPrecision').value),started:performance.now()};
+  const task={controller,cancelled:false,muVariant,muBackend:selectedMuBackend(),muPrecision:normalizeMuPrecision($('muPrecision').value),started:performance.now()};
   job=task;
   try{
     setBusy(true,'MuScriptor 局部重识别');
@@ -2767,7 +2775,7 @@ on('insertStart','change',refreshEntryTools);on('insertAtPlayhead','click',refre
 
 render();drawWave();
 await restorePendingCandidate();
-const editorStartupReady=fetch('/api/status').then(r=>r.json()).then(async s=>{token=s.token;refreshDraftMuCacheActions();checkLyricsStatus();await linkedProjectReady;if(!audioUnloaded&&!new URLSearchParams(location.search).get('audio'))await restoreResources(restorableAudioProject(project,localDraft));const singing=await fetch('/api/singing/status',{headers:{'X-Studio-Token':token}});singingReady=(await singing.json()).ready===true;$('singingStatus').textContent=appText(singingReady?'演唱精细分音已就绪':'可选组件尚未安装：scripts/安装候选组件.ps1');if($('computeMode').value==='performance')await refreshCompute();}).catch(()=>toast('本地服务未连接，请通过启动脚本运行。',true));
+const editorStartupReady=fetch('/api/status').then(r=>r.json()).then(async s=>{token=s.token;configureMuBackends(s.platform);refreshDraftMuCacheActions();checkLyricsStatus();await linkedProjectReady;if(!audioUnloaded&&!new URLSearchParams(location.search).get('audio'))await restoreResources(restorableAudioProject(project,localDraft));const singing=await fetch('/api/singing/status',{headers:{'X-Studio-Token':token}});singingReady=(await singing.json()).ready===true;$('singingStatus').textContent=appText(singingReady?'演唱精细分音已就绪':'可选组件尚未安装：scripts/安装候选组件.ps1');if($('computeMode').value==='performance')await refreshCompute();}).catch(()=>toast('本地服务未连接，请通过启动脚本运行。',true));
 
 // Optional native separation API is discovered rather than assumed installed.
 async function checkSeparation(){try{const r=await fetch('/api/separation/status'),s=await r.json();window.separationReady=s.ready===true;window.separationModels=s.models||['htdemucs'];if(!s.ready)$('autoSeparate').checked=false;$('separationState').textContent=appText(s.ready?'本地 Demucs 已就绪；处理整曲可能需要几分钟。':'分轨未安装，已取消分轨；试用时请手填 BPM。需要分轨可双击“Download-Components.cmd”。');$('separate').disabled=!original||!window.separationReady;}catch{window.separationReady=false;$('autoSeparate').checked=false;$('separationState').textContent=appText('分轨状态不可用；试用时请手填 BPM。');}}

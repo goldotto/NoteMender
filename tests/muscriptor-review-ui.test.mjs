@@ -61,7 +61,7 @@ test('candidate action reads authenticated cache, then submits only the requeste
       {id:'context',start:1,end:2,midi:50,instrument:'voice'},{id:'wanted',start:4,end:5,midi:72,instrument:'voice'}
     ]}};},
     sectionSeconds, EDIT_STEP, validateProject, uid, makeRepairAlternate, muSourceVariants, muWindowResult, isMuTrackCandidate,muTrackWindow,scoreMuInstrument,tr:s=>s,
-    normalizeMuPrecision: value=>value, requireRecognitionComponent(mode,variant){assert.equal(mode,'muscriptor');assert.equal(variant,'medium');}, prepareCompute:async()=>{}, setBusy(){}, renderDraftSection(){},
+    normalizeMuPrecision: value=>value, selectedMuBackend:()=> 'auto', requireRecognitionComponent(mode,variant){assert.equal(mode,'muscriptor');assert.equal(variant,'medium');}, prepareCompute:async()=>{}, setBusy(){}, renderDraftSection(){},
     lyricCandidate: raw=>({notes:raw.map(n=>({id:n.id,start:n.start,duration:n.end-n.start,midi:n.midi})),lyrics:[]}),
     diagnosticTime: String, savePendingDraft:()=>calls.push('saved')
   });

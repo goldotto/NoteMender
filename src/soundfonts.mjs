@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {readFile,stat,mkdir,rename,unlink,open} from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -5,7 +6,7 @@ import {SAMPLE_TIMBRES,sampleSpec,sampleURLs} from '../public/timbre-catalog.mjs
 import {componentBinding} from './component-config.mjs';
 
 export const soundfontFile=(directory,spec)=>path.join(directory,spec.instrument+'-mp3.js');
-export async function soundfontLocation(root,id,{localOnly=false}={}){const spec=sampleSpec(id);if(!spec)throw Error('未知采样音色');const builtin=path.join(root,'public','soundfonts');try{await stat(soundfontFile(builtin,spec));return {directory:builtin,external:false,builtin:true};}catch(error){if(error.code!=='ENOENT')throw error;}const binding=localOnly?null:await componentBinding(root,'sound-'+spec.id);return {directory:binding?.directory||path.join(root,'runtime','soundfonts'),external:Boolean(binding)};}
+export async function soundfontLocation(root,id,{localOnly=false}={}){const spec=sampleSpec(id);if(!spec)throw Error('未知采样音色');const builtin=sourcePath(root,'public','soundfonts');try{await stat(soundfontFile(builtin,spec));return {directory:builtin,external:false,builtin:true};}catch(error){if(error.code!=='ENOENT')throw error;}const binding=localOnly?null:await componentBinding(root,'sound-'+spec.id);return {directory:binding?.directory||path.join(root,'runtime','soundfonts'),external:Boolean(binding)};}
 export function parseSoundfont(bytes,spec){
   if(bytes.length!==spec.size||createHash('sha256').update(bytes).digest('hex')!==spec.sha256)throw Error('采样音色文件不完整或校验失败，请重新安装。');
   // Consume only the pinned object literal as data. Never evaluate the JS wrapper.

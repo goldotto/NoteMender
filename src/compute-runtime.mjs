@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {access,readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
@@ -37,7 +38,7 @@ export async function computeQualification(root,device){
     // An existing local decision (including a failed check) takes precedence.
     // Only a missing record uses the published, version-bound baseline.
     if(error.code!=='ENOENT')throw error;
-    return JSON.parse(await readFile(path.join(root,'scripts','compute-qualification.json'),'utf8'));
+    return JSON.parse(await readFile(sourcePath(root,'scripts','compute-qualification.json'),'utf8'));
   }
 }
 export async function qualification(root,probe,cpuProbe=probe){

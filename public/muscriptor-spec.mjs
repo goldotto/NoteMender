@@ -38,11 +38,12 @@ export function muVariantFromModel(value){
 }
 
 export const MUSCRIPTOR_PRECISIONS=Object.freeze(['auto','bf16','fp16','fp32']);
+export const MUSCRIPTOR_DEVICES=Object.freeze(['auto','cpu','cuda','mps','rocm']);
 export function normalizeMuPrecision(value){return MUSCRIPTOR_PRECISIONS.includes(value)?value:'auto';}
 export function muPrecisionPlan(device,requested){
-  if(device!=='cuda')return [{device:'cpu',precision:'fp32'}];
+  if(!['cuda','mps','rocm'].includes(device))return [{device:'cpu',precision:'fp32'}];
   // FP16 is the measured speed/consistency default. BF16 remains opt-in:
   // its shorter mantissa can change autoregressive note decisions substantially.
   const precision=requested==='auto'?'fp16':requested;
-  return [...(precision==='fp32'?[]:[{device:'cuda',precision}]),{device:'cuda',precision:'fp32'},{device:'cpu',precision:'fp32'}];
+  return [...(precision==='fp32'?[]:[{device,precision}]),{device,precision:'fp32'},...(device==='cuda'?[{device:'cpu',precision:'fp32'}]:[])];
 }

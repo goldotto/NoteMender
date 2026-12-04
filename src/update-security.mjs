@@ -21,9 +21,16 @@ const GITHUB_HOSTS=new Set(['github.com','raw.githubusercontent.com','objects.gi
 export function allowedDownload(raw){const u=new URL(raw);if(u.protocol!=='https:'||u.port&&u.port!=='443'||u.username||u.password||u.hash||!DOMESTIC_HOSTS.has(u.hostname)&&!GITHUB_HOSTS.has(u.hostname))throw Error('更新下载地址不受信任');return u.href;}
 export function downloadSource(raw){return DOMESTIC_HOSTS.has(new URL(allowedDownload(raw)).hostname)?'domestic':'github';}
 export function validateManifest(m){
-  if(m?.format!=='notemender-update-v1'||!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(m.version)||!Number.isSafeInteger(m.build)||m.build<1||m.platform!=='win32-x64'||!Number.isInteger(m.minNode)||m.minNode<22||!['stable','preview'].includes(m.channel)||!Number.isFinite(Date.parse(m.releasedAt))||!Array.isArray(m.files)||!m.files.length||m.files.length>12000||typeof m.notes!=='string'||m.notes.length>100000)throw Error('更新清单格式不正确');
+  const manual=m?.format==='notemender-installer-v1'&&['darwin-arm64','linux-x64'].includes(m.platform);
+  if(!(manual||m?.format==='notemender-update-v1'&&m.platform==='win32-x64')||!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(m.version)||!Number.isSafeInteger(m.build)||m.build<1||!Number.isInteger(m.minNode)||m.minNode<22||!['stable','preview'].includes(m.channel)||!Number.isFinite(Date.parse(m.releasedAt))||typeof m.notes!=='string'||m.notes.length>100000)throw Error('更新清单格式不正确');
   if(!m.package||!Number.isSafeInteger(m.package.size)||m.package.size<=0||m.package.size>MAX_PACKAGE||!/^[a-f0-9]{64}$/.test(m.package.sha256))throw Error('更新包信息不正确');allowedDownload(m.package.url);
   if(m.package.mirrors!==undefined){if(!Array.isArray(m.package.mirrors)||m.package.mirrors.length>4||!m.package.mirrors.length)throw Error('更新镜像清单无效');const ids=new Set();for(const mirror of m.package.mirrors){if(!['domestic','github'].includes(mirror.id)||ids.has(mirror.id))throw Error('更新镜像重复或无效');ids.add(mirror.id);allowedDownload(mirror.url);if(downloadSource(mirror.url)!==mirror.id)throw Error('更新来源名称与域名不符');}}
+  if(manual){
+    const extension=m.platform==='darwin-arm64'?'.dmg':'.tar.gz';
+    if(m.files!==undefined||m.remove!==undefined||[m.package.url,...(m.package.mirrors||[]).map(mirror=>mirror.url)].some(url=>!new URL(url).pathname.endsWith(extension)))throw Error('安装包清单格式或文件类型不正确');
+    return m;
+  }
+  if(!Array.isArray(m.files)||!m.files.length||m.files.length>12000)throw Error('更新清单格式不正确');
   let total=0;const names=new Set();for(const f of m.files){programPath(f.path);const key=f.path.toLowerCase();if(names.has(key)||!Number.isSafeInteger(f.size)||f.size<0||!/^[a-f0-9]{64}$/.test(f.sha256))throw Error('更新文件清单无效或重复');names.add(key);total+=f.size;}
   if(total>MAX_EXPANDED)throw Error('更新解压大小超出限制');
   if(!Array.isArray(m.remove)||m.remove.length>12000)throw Error('更新移除清单无效');for(const name of m.remove){programPath(name);if(names.has(name.toLowerCase()))throw Error('更新包含冲突文件');names.add(name.toLowerCase());}
@@ -43,6 +50,7 @@ export async function safeTarget(root,name){
 export async function verifyInstalled(root,trust,current){
   if(current.distribution!=='portable')throw Error('源码开发目录不支持直接覆盖；请下载新版到独立目录');
   const envelope=JSON.parse(await readFile(path.join(root,'runtime/updates/installed.json'),'utf8')),m=verifyEnvelope(envelope,trust);
+  if(m.format!=='notemender-update-v1')throw Error('安装凭据格式不正确');
   if(m.build!==current.build||m.version!==current.version)throw Error('安装记录与当前构建不一致，请手动更新');
   for(const f of m.files){const file=await safeTarget(root,f.path);if(sha256(await readFile(file))!==f.sha256)throw Error('程序文件已修改或不完整，请另存新版或手动更新');}return m;
 }

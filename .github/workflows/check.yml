@@ -5,6 +5,7 @@ on:
     paths-ignore:
       - 'updates/**'
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -32,3 +33,29 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m unittest discover -s tests -p 'test_*.py'
+  posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: ubuntu-24.04
+            target: linux-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node --test tests/cross-platform.test.mjs tests/server.test.mjs tests/project-audio.test.mjs tests/scoredesk-handoff.test.mjs tests/musicxml-contract.test.mjs
+      - name: Build internal platform package
+        run: node scripts/package-posix.mjs "${{ matrix.target }}" "$RUNNER_TEMP/notemender-package" "$RUNNER_TEMP/notemender-downloads"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notemender-${{ matrix.target }}-internal
+          path: ${{ runner.temp }}/notemender-package/

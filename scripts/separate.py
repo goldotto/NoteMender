@@ -12,7 +12,8 @@ from demucs.pretrained import get_model
 from demucs.apply import apply_model
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ.setdefault("TORCH_HOME", str(ROOT / "runtime" / "models"))
+DATA = Path(os.environ.get("NOTEMENDER_DATA_ROOT", ROOT))
+os.environ.setdefault("TORCH_HOME", str(DATA / "runtime" / "models"))
 COMPUTE = json.loads(os.environ.get('JIANPU_COMPUTE', '{}'))
 if COMPUTE.get('mode') != 'performance':
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 2)))
@@ -41,7 +42,7 @@ def prepare():
 def separate(source, destination, other_destination):
     started = time.perf_counter()
     fallbacks = []
-    device = 'cuda' if COMPUTE.get('mode') == 'performance' and COMPUTE.get('device') != 'cpu' and torch.cuda.is_available() else 'cpu'
+    device = 'cuda' if COMPUTE.get('mode') == 'performance' and COMPUTE.get('device') != 'cpu' and torch.cuda.is_available() and not torch.version.hip else 'cpu'
     if COMPUTE.get('mode') == 'performance' and COMPUTE.get('device') != 'cpu' and device == 'cpu':
         fallbacks.append('CUDA 未就绪，分轨使用 CPU')
     if device == 'cuda':
@@ -116,8 +117,8 @@ if __name__ == "__main__":
         digest = hashlib.sha256()
         for name, tensor in prepared.state_dict().items():
             digest.update(name.encode());digest.update(tensor.cpu().numpy().tobytes())
-        (ROOT / "runtime").mkdir(exist_ok=True)
-        (ROOT / "runtime" / ("demucs6-ready.json" if MODEL == "htdemucs_6s" else "demucs-ready.json")).write_text(json.dumps({"model":MODEL,"version":"4.0.1","fingerprint":digest.hexdigest()}), encoding="utf-8")
+        (DATA / "runtime").mkdir(exist_ok=True)
+        (DATA / "runtime" / ("demucs6-ready.json" if MODEL == "htdemucs_6s" else "demucs-ready.json")).write_text(json.dumps({"model":MODEL,"version":"4.0.1","fingerprint":digest.hexdigest()}), encoding="utf-8")
         print("Demucs 已安装，模型已缓存，可以离线分离。")
     elif len(sys.argv) == 4:
         separate(sys.argv[1], sys.argv[2], sys.argv[3])

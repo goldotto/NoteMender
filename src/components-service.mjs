@@ -1,3 +1,4 @@
+import {sourcePath} from './platform-paths.mjs';
 import {spawn} from 'node:child_process';
 import {access,mkdir,readFile,readdir,rename,rm,stat,statfs,writeFile} from 'node:fs/promises';
 import {createHash,randomUUID} from 'node:crypto';
@@ -7,9 +8,12 @@ import {componentConfig,saveComponentConfig,audioRuntime} from './component-conf
 import {componentLocation,inspectComponent,discoverPython,knownModelHomes,knownQwenPaths} from './component-discovery.mjs';
 import {MU_MODEL_IDS,muModel} from '../public/muscriptor-spec.mjs';
 import {runProbe} from './component-discovery.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 import {pythonFor} from './python-runtime.mjs';
 import {accelerationEnv} from './compute-runtime.mjs';
+
+const supportedComponent=id=>process.platform==='win32'||!['gpu','cpu','singing','lyrics'].includes(id);
+const unavailable={ready:false,unsupported:true,reason:'此组件暂未适配当前平台'};
 
 export async function installerRuntime(root,id){
   const runtime=['lyrics','singing','muscriptor'].includes(id)?await accelerationEnv(root,id==='singing'?'cuda':'auto'):{python:await pythonFor(root),env:{...process.env}};
@@ -21,8 +25,12 @@ export async function installerRuntime(root,id){
 }
 
 export function installerCommand(root,id,node=process.execPath){
-  const script=path.join(root,'scripts');
-  const commands={basic:[node,[path.join(script,'install-basic.mjs')]],python:[node,[path.join(script,'install-python.mjs')]],'audio-env':['powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(root,'setup-runtime.ps1'),'-ProjectOnly','-EnvironmentOnly']],muscriptor:[node,[path.join(script,'install-muscriptor.mjs')]],audio:['powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(root,'setup-runtime.ps1'),'-ProjectOnly']],six:[node,[path.join(script,'install-candidates.mjs'),'--six']],lyrics:[node,[path.join(script,'install-lyrics.mjs')]],gpu:[node,[path.join(script,'install-acceleration.mjs'),'--gpu']],cpu:[node,[path.join(script,'install-acceleration.mjs')]],singing:[node,[path.join(script,'install-candidates.mjs'),'--singing']]};
+  const script=sourcePath(root,'scripts');
+  if(process.platform!=='win32'){
+    if(['python','audio-env','audio','six'].includes(id))return [node,[path.join(script,'posix-runtime.mjs'),id]];
+    if(!supportedComponent(id))throw Error(unavailable.reason);
+  }
+  const commands={basic:[node,[path.join(script,'install-basic.mjs')]],python:[node,[path.join(script,'install-python.mjs')]],'audio-env':['powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',sourcePath(root,'setup-runtime.ps1'),'-ProjectOnly','-EnvironmentOnly']],muscriptor:[node,[path.join(script,'install-muscriptor.mjs')]],audio:['powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',sourcePath(root,'setup-runtime.ps1'),'-ProjectOnly']],six:[node,[path.join(script,'install-candidates.mjs'),'--six']],lyrics:[node,[path.join(script,'install-lyrics.mjs')]],gpu:[node,[path.join(script,'install-acceleration.mjs'),'--gpu']],cpu:[node,[path.join(script,'install-acceleration.mjs')]],singing:[node,[path.join(script,'install-candidates.mjs'),'--singing']]};
   if(!Object.hasOwn(commands,id))throw Error('不支持的组件');return commands[id];
 }
 async function has(file){try{await access(file);return true;}catch{return false;}}
@@ -39,7 +47,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
   }
   async function removeSnapshot(){useSnapshot(null);try{await rm(cacheFile,{force:true});}catch{}}
   const busyNow=()=>Boolean(current&&['running','cancelling'].includes(current.state)||!canStart());
-  const placeholder=()=>cached?.components||COMPONENTS.map(item=>({...item,ready:item.id==='base',checking:item.id!=='base'}));
+  const placeholder=()=>cached?.components||COMPONENTS.map(item=>({...item,...(supportedComponent(item.id)?{ready:item.id==='base',checking:item.id!=='base'}:unavailable)}));
   const busyStatus=()=>({...cached,components:placeholder(),job:current,busy:true,checkedAt:cacheTime,refreshing:Boolean(warming)});
   async function probeComponents(signal=null){
     // Two workers cap concurrent Python probes; slots keep catalog order regardless of completion order.
@@ -49,7 +57,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
         if(signal?.aborted)return;
         const position=index++;if(position>=COMPONENTS.length)return;
         const item=COMPONENTS[position],checkStarted=Date.now();record({source:'components',event:'check.start',component:item.id});
-        let result=item.id==='base'?{ready:true}:null,where;
+        let result=supportedComponent(item.id)?(item.id==='base'?{ready:true}:null):unavailable,where;
         if(item.id==='muscriptor'){
           const variants={},probes=new Map();
           // Sibling models share the dependency probe when they use the same environment.
@@ -109,6 +117,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
     // 目录升级后新增的组件不在旧快照里：标为待检查，避免首屏少卡片。
     const known=new Map((data.components||[]).map(item=>[item.id,item]));
     const components=COMPONENTS.map(item=>{
+      if(!supportedComponent(item.id))return {...item,...unavailable};
       const saved=known.get(item.id);
       if(!saved)return {...item,ready:item.id==='base',checking:item.id!=='base'};
       if(item.id!=='muscriptor'||saved.variants)return saved;
@@ -149,7 +158,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
     const [command,args]=installerCommand(root,id);signal.throwIfAborted();
     const runtime=await installerRuntime(root,id);
     // Installer subprocesses always use owned interpreter/targets. Reused environments stay read-only.
-    await new Promise((resolve,reject)=>{let tail='',buffer='';child=spawnImpl(command,args,{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...runtime.env,...(id==='muscriptor'?{NOTEMENDER_MUSCRIPTOR_VARIANT:mu.variant,NOTEMENDER_MUSCRIPTOR_TERMS:mu.acceptTerms===true?'accepted':'',NOTEMENDER_MUSCRIPTOR_FILE:mu.modelFile||'',NOTEMENDER_HF_TOKEN:mu.token||''}:{}),NOTEMENDER_INSTALL_MANAGED:'1',NOTEMENDER_DOWNLOAD_REGION:region,PYTHONIOENCODING:'utf-8',PYTHONUNBUFFERED:'1',PIP_CACHE_DIR:path.join(root,'runtime','downloads','pip'),TEMP:path.join(root,'runtime','downloads','temp'),TMP:path.join(root,'runtime','downloads','temp')}});
+    await new Promise((resolve,reject)=>{let tail='',buffer='';child=spawnManaged(spawnImpl,command,args,{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...runtime.env,...(id==='muscriptor'?{NOTEMENDER_MUSCRIPTOR_VARIANT:mu.variant,NOTEMENDER_MUSCRIPTOR_TERMS:mu.acceptTerms===true?'accepted':'',NOTEMENDER_MUSCRIPTOR_FILE:mu.modelFile||'',NOTEMENDER_HF_TOKEN:mu.token||''}:{}),NOTEMENDER_INSTALL_MANAGED:'1',NOTEMENDER_DOWNLOAD_REGION:region,PYTHONIOENCODING:'utf-8',PYTHONUNBUFFERED:'1',PIP_CACHE_DIR:path.join(root,'runtime','downloads','pip'),TEMP:path.join(root,'runtime','downloads','temp'),TMP:path.join(root,'runtime','downloads','temp')}});
       const output=chunk=>{buffer+=chunk.toString();const lines=buffer.split(/[\r\n]+/);buffer=lines.pop();for(const line of lines){log(job,line);tail=(tail+'\n'+redactToken(line)).slice(-2000);try{const data=JSON.parse(line);if(data.stage)job.stage=redactToken(data.stage);if(Number.isFinite(data.progress))job.unitProgress=Math.max(0,Math.min(1,data.progress));}catch{}}};child.stdout.on('data',output);child.stderr.on('data',output);
       const abort=()=>terminateProcess(child).catch(()=>{});signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();const finish=()=>{signal.removeEventListener('abort',abort);if(buffer)log(job,buffer);};
       child.once('error',error=>{finish();reject(error);});child.once('close',code=>{finish();child=null;signal.aborted?reject(new DOMException('已取消','AbortError')):code===0?resolve():reject(Error(tail.trim()||'组件安装失败，退出码 '+code));});
@@ -158,13 +167,14 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
   async function scan(job,signal,body){
     candidates.clear();
     if(body.folder){for(const relative of ['runtime/models/browser-basic-pitch','public/models/basic-pitch']){const directory=path.join(body.folder,relative),checked=await inspect(root,'basic',{directory},{deep:true,signal});if(checked.ready){const candidateId=randomUUID();candidates.set(candidateId,{id:'basic',location:{directory,validatedAt:new Date().toISOString()}});job.candidates.push({candidateId,component:'basic',name:'基础扒谱模型',location:directory});break;}}}
-    const files=await discover({consent:body.consent,folder:body.folder||null});const homes=await knownModelHomes(root,body.folder),qwen=await knownQwenPaths(root,body.folder);
+    const files=await discover({consent:body.consent,folder:body.folder||null});const homes=await knownModelHomes(root,body.folder),qwen=supportedComponent('lyrics')?await knownQwenPaths(root,body.folder):null;
     let index=0;for(const python of files){
       signal.throwIfAborted();job.stage='检查已有环境 '+(++index)+' / '+files.length;job.progress=(index-1)/Math.max(1,files.length);
       const basic=await inspect(root,'python',{python},{signal});if(!basic.ready)continue;
       const basicId=randomUUID();candidates.set(basicId,{id:'python',location:{python,validatedAt:new Date().toISOString()}});job.candidates.push({candidateId:basicId,component:'python',name:'Python 3.11 基础解释器',python,location:python});
       const projectRoot=body.folder?path.resolve(body.folder):null;
       for(const [step,id] of ['audio-env','audio','six','gpu','cpu','lyrics'].entries()){
+        if(!supportedComponent(id))continue;
         job.stage='检查 '+COMPONENTS.find(item=>item.id===id).name+' · 环境 '+index+' / '+files.length;job.progress=(index-1+step/6)/Math.max(1,files.length);
         let locations=[];
         if(id==='audio-env')locations=[{python}];
@@ -173,7 +183,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
         else locations=[{python,...qwen,dependencies:projectRoot?path.join(qwen.directory,'dependencies'):null}];
         for(const where of locations){signal.throwIfAborted();const checked=await inspect(root,id,where,{signal});if(!checked.ready)continue;
           const candidateId=randomUUID(),binding={...where,directory:where.directory||checked.directory,validatedAt:new Date().toISOString()};
-          if(id==='lyrics'){const models=JSON.parse(await readFile(path.join(root,'scripts','qwen-download-manifest.json'),'utf8'));binding.metadata={version:1,engine:'qwen3-asr',model:models.asr.folder,aligner:models.aligner.folder,precision:'fp32',fingerprint:createHash('sha256').update(JSON.stringify({models,python,versions:checked.torchVersion})).digest('hex')};}
+          if(id==='lyrics'){const models=JSON.parse(await readFile(sourcePath(root,'scripts','qwen-download-manifest.json'),'utf8'));binding.metadata={version:1,engine:'qwen3-asr',model:models.asr.folder,aligner:models.aligner.folder,precision:'fp32',fingerprint:createHash('sha256').update(JSON.stringify({models,python,versions:checked.torchVersion})).digest('hex')};}
           candidates.set(candidateId,{id,location:binding});job.candidates.push({candidateId,component:id,name:COMPONENTS.find(c=>c.id===id).name,python,location:where.modelHome||where.directory||python,gpuName:checked.gpuName||null});break;
         }
       }
@@ -199,6 +209,7 @@ export function componentsService(root,{record=()=>{},canStart=()=>true,beforeSt
       }
       if(url.pathname==='/api/components/install'){
         const ids=orderedComponents(body.components);
+        if(ids.some(id=>!supportedComponent(id)))throw Error(unavailable.reason);
         const mu=body.muscriptor;
         const spec=ids.includes('muscriptor')?muModel(mu?.variant):null;
         if(spec){

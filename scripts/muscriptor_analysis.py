@@ -31,7 +31,7 @@ def main():
     parser.add_argument('--variant', choices=['small', 'medium', 'large'], default='large')
     parser.add_argument('--input', required=True)
     parser.add_argument('--output', required=True)
-    parser.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
+    parser.add_argument('--device', choices=['cpu', 'cuda', 'mps', 'rocm'], default='cpu')
     parser.add_argument('--precision', choices=['fp32', 'fp16', 'bf16'], default='fp32')
     parser.add_argument('--threads', type=int, default=0)
     args = parser.parse_args()
@@ -39,18 +39,21 @@ def main():
     started = time.perf_counter()
     import numpy as np
     import torch
+    from muscriptor_device import available, torch_device
     from muscriptor import TranscriptionModel
     from muscriptor.events import ProgressEvent
     import importlib.metadata
     assert importlib.metadata.version('muscriptor') == '0.3.0', 'MuScriptor version mismatch'
     if args.threads > 0:
         torch.set_num_threads(args.threads)
-    if args.device == 'cuda' and not torch.cuda.is_available():
-        print('CUDA_UNAVAILABLE', file=sys.stderr)
+    if not available(args.device):
+        print(args.device.upper() + '_UNAVAILABLE', file=sys.stderr)
         return 42
+    device = torch_device(args.device)
+    gpu_memory = device == 'cuda'
     if args.device == 'cpu' and args.precision != 'fp32':
         raise ValueError('CPU inference requires FP32')
-    if args.precision == 'bf16' and not torch.cuda.is_bf16_supported(including_emulation=False):
+    if args.precision == 'bf16' and (not gpu_memory or not torch.cuda.is_bf16_supported(including_emulation=False)):
         print('PRECISION_FAILED: 此显卡不支持原生 BF16', file=sys.stderr)
         return 43
     dtype = {'fp32': torch.float32, 'fp16': torch.float16, 'bf16': torch.bfloat16}[args.precision]
@@ -70,9 +73,9 @@ def main():
         import muscriptor.transcription_model as upstream
         original_load_file = upstream.load_file
         try:
-            if args.device == 'cuda':
+            if args.device != 'cpu':
                 upstream.load_file = lambda filename, device=None: original_load_file(filename, device='cpu')
-            model = TranscriptionModel.load_model(args.model, device=args.device, dtype=dtype)
+            model = TranscriptionModel.load_model(args.model, device=device, dtype=dtype)
         finally:
             upstream.load_file = original_load_file
         # Use the selected native transformer dtype, not upstream's always-FP16
@@ -82,7 +85,7 @@ def main():
         assert all(p.dtype == torch.float32 for p in model._model.condition_provider.parameters() if p.is_floating_point())
         assert all(p.dtype == dtype for p in model._model.transformer.parameters() if p.is_floating_point())
         # Accumulate on-device: no synchronous CPU/GPU check for every token.
-        bad_logits = torch.zeros((), dtype=torch.bool, device=args.device)
+        bad_logits = torch.zeros((), dtype=torch.bool, device=device)
         compute_logits = model._model._compute_logits
         def checked_logits(*values, **kwargs):
             logits = compute_logits(*values, **kwargs)
@@ -90,10 +93,12 @@ def main():
                                    | torch.isneginf(logits).all(dim=-1).any())
             return logits
         model._model._compute_logits = checked_logits
-        load_peak = torch.cuda.max_memory_allocated() if args.device == 'cuda' else 0
-        if args.device == 'cuda':
+        load_peak = torch.cuda.max_memory_allocated() if gpu_memory else 0
+        if gpu_memory:
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
+        elif device == 'mps':
+            torch.mps.synchronize()
         loaded = time.perf_counter()
         events = []
         with torch.inference_mode():
@@ -107,8 +112,10 @@ def main():
                     events.append(event)
         if bool(bad_logits.item()):
             raise FloatingPointError('模型输出出现非有限数值，请改用 FP32')
-        if args.device == 'cuda':
+        if gpu_memory:
             torch.cuda.synchronize()
+        elif device == 'mps':
+            torch.mps.synchronize()
         notes = event_notes(events, duration)
         output = Path(args.output)
         # No transcribe_to_midi(): that method would run an extra beat detector/model.
@@ -116,16 +123,18 @@ def main():
         result = {'notes': notes, 'duration': duration, 'model': model_name, 'variant': args.variant, 'precision': args.precision,
                   'device': args.device, 'threads': torch.get_num_threads(),
                   'timing': {'loadMs': (loaded-started)*1000, 'inferenceMs': (time.perf_counter()-loaded)*1000},
+                  'peakDeviceBytes': max(load_peak, torch.cuda.max_memory_allocated()) if gpu_memory else None,
                   'peakCudaBytes': max(load_peak, torch.cuda.max_memory_allocated()) if args.device == 'cuda' else 0,
-                  'loadPeakCudaBytes': load_peak,
-                  'inferencePeakCudaBytes': torch.cuda.max_memory_allocated() if args.device == 'cuda' else 0}
+                  'loadPeakCudaBytes': load_peak if args.device == 'cuda' else 0,
+                  'inferencePeakCudaBytes': torch.cuda.max_memory_allocated() if args.device == 'cuda' else 0,
+                  'mpsAllocatedBytes': torch.mps.current_allocated_memory() if device == 'mps' else None}
         output.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
         progress(model_name + ' 完成', 1)
         return 0
-    except (RuntimeError, MemoryError, FloatingPointError) as error:
+    except (RuntimeError, MemoryError, FloatingPointError, NotImplementedError) as error:
         text = str(error).lower()
-        if args.device == 'cuda' and any(s in text for s in ['cuda', 'out of memory', 'cublas', 'cudnn']):
-            print('CUDA_FAILED: ' + str(error)[-500:], file=sys.stderr)
+        if args.device != 'cpu' and (isinstance(error, (MemoryError, NotImplementedError)) or any(s in text for s in ['cuda', 'mps', 'metal', 'hip', 'out of memory', 'cublas', 'cudnn'])):
+            print(args.device.upper() + '_FAILED: ' + str(error)[-500:], file=sys.stderr)
             return 42
         if args.precision != 'fp32':
             print('PRECISION_FAILED: ' + str(error)[-500:], file=sys.stderr)

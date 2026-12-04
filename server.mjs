@@ -6,11 +6,12 @@ import {lyricsService} from './src/lyrics-service.mjs';
 import http from 'node:http';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
-import {readFile,stat,mkdir,writeFile} from 'node:fs/promises';
+import {readFile,realpath,stat,mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {randomBytes,createHash} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {platformPaths,studioInstance} from './src/platform-paths.mjs';
+import {openStudioPage} from './scripts/local-server.mjs';
 import {listPlugins,invokePlugin} from './src/plugin-host.mjs';
 import {separationService} from './src/separation.mjs';
 import {decodeLocal} from './src/decode.mjs';
@@ -29,9 +30,8 @@ import {aiHandler as scoreDeskAI} from './src/scoredesk-ai.mjs';
 import {createDownbeatService} from './src/downbeat-service.mjs';
 
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
-const INSTANCE=createHash('sha256').update(path.resolve(ROOT).toLowerCase()).digest('hex').slice(0,16);
 const MIME={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.json':'application/json','.txt':'text/plain; charset=utf-8','.bin':'application/octet-stream','.wasm':'application/wasm','.wav':'audio/wav','.svg':'image/svg+xml','.woff2':'font/woff2','.otf':'font/otf'};
-export function createApp({fetchImpl=fetch,pluginDirectory=path.join(ROOT,'plugins'),analysisRoot=ROOT,exportDirectory=path.join(ROOT,'exports'),updatesOptions={}}={}) {
+export function createApp({fetchImpl=fetch,pluginDirectory=path.join(ROOT,'plugins'),analysisRoot=ROOT,exportDirectory=path.join(analysisRoot,'exports'),instance=studioInstance(ROOT,analysisRoot),updatesOptions={},onLocalStop}={}) {
   const logger=createDiagnostics(analysisRoot),diagnostics=diagnosticsService(logger),soundfonts=soundfontService(analysisRoot);
   let decoding=false,components,updates,muscriptor;const beatBusy=()=>downbeats.busy();const muBusy=()=>Boolean(muscriptor?.busy());const updating=()=>updates?.busy();const token=randomBytes(24).toString('hex'),compute=computeService(analysisRoot,{canStart:()=>!beatBusy()&&!updating()&&!muBusy()&&!components?.busy()&&!separation.busy()&&!singing.busy()&&!lyrics.busy()&&!analysis.busy()}),separation=separationService(analysisRoot,{beforeStart:async()=>{if(beatBusy()||updating()||muBusy()||components?.busy()||compute.busy()||compute.runner.pending||singing.busy()||lyrics.busy()||analysis.busy())throw Error('请等待当前片段分析或组件任务完成');await compute.close();}}),analysis=analysisService(analysisRoot,{nativeRunner:compute.runner,canStart:()=>!beatBusy()&&!updating()&&!muBusy()&&!components?.busy()&&!compute.busy()&&!separation.busy()&&!singing.busy()&&!lyrics.busy()}),resources=audioResourceService(analysisRoot),singing=singingService(analysisRoot,{beforeStart:async()=>{if(beatBusy()||updating()||muBusy()||components?.busy()||compute.busy()||compute.runner.pending||separation.busy()||lyrics.busy()||analysis.busy())throw Error('已有分析或组件任务运行中');await compute.close();}});
   const lyrics=lyricsService(analysisRoot,{canStart:()=>!beatBusy()&&!updating()&&!muBusy()&&!components?.busy()&&!compute.busy()&&!compute.runner.pending&&!separation.busy()&&!singing.busy()&&!analysis.busy(),beforeStart:()=>compute.close()});
@@ -50,6 +50,12 @@ export function createApp({fetchImpl=fetch,pluginDirectory=path.join(ROOT,'plugi
       if(!/^127\.0\.0\.1:\d+$/.test(host)&&!/^localhost:\d+$/.test(host))return send(403,{error:'仅允许本机访问'});
       const url=new URL(req.url,`http://${host}`),origin=req.headers.origin;
       if(origin&&origin!==`http://${host}`)return send(403,{error:'不允许跨站请求'});
+      if(onLocalStop&&url.pathname==='/api/local/stop'&&req.method==='POST'){
+        if(req.headers['x-studio-token']!==token)return send(403,{error:'会话已过期，请刷新'});
+        if(beatBusy()||updating()||muBusy()||decoding||components.busy()||compute.busy()||compute.runner.pending||separation.busy()||singing.busy()||lyrics.busy()||analysis.busy())return send(409,{error:'请等待当前任务完成后再退出'});
+        res.once('finish',onLocalStop);
+        return send(200,{ok:true});
+      }
       const deskAI=/^\/scoredesk\/api\/ai\/(key-status|remember-key|forget-key|test|propose)$/.exec(url.pathname);
       if(deskAI){
         const handle=scoreDeskAI({origin:url.origin,dataDir:path.join(analysisRoot,'runtime','scoredesk','ai'),fetchImpl});
@@ -71,10 +77,10 @@ export function createApp({fetchImpl=fetch,pluginDirectory=path.join(ROOT,'plugi
         if(req.headers['x-studio-token']!==token)return send(403,{error:'会话已过期，请刷新'});
         if(beatBusy()||updating()||muBusy()||decoding||components.busy())return send(429,{error:'正在解码或处理组件，请稍候'});
         decoding=true;const controller=new AbortController();const onClose=()=>{if(!res.writableEnded)controller.abort();};res.on('close',onClose);
-        try{const mode=url.pathname==='/api/tempo'?'tempo':'decode';return send(200,await decodeLocal(ROOT,req,controller.signal,mode),mode==='tempo'?'application/json; charset=utf-8':'audio/wav');}
+        try{const mode=url.pathname==='/api/tempo'?'tempo':'decode';return send(200,await decodeLocal(analysisRoot,req,controller.signal,mode),mode==='tempo'?'application/json; charset=utf-8':'audio/wav');}
         catch(e){if(!res.destroyed)return send(e.code==='AUDIO_TOO_LARGE'?413:400,{error:e.message});}finally{decoding=false;res.off('close',onClose);}
       }
-      if(url.pathname==='/api/status'&&req.method==='GET')return send(200,{token,...BUILD,instance:INSTANCE,capabilities:{muVocalPitch:true}});
+      if(url.pathname==='/api/status'&&req.method==='GET')return send(200,{token,...BUILD,instance,platform:process.platform,arch:process.arch,capabilities:{muVocalPitch:true}});
       if(url.pathname==='/api/plugins'&&req.method==='GET')return send(200,{plugins:await listPlugins(pluginDirectory)});
       if(url.pathname==='/api/export-file'&&req.method==='POST'){
         if(req.headers['x-studio-token']!==token)return send(403,{error:'会话已过期，请刷新'});
@@ -134,12 +140,18 @@ export function createApp({fetchImpl=fetch,pluginDirectory=path.join(ROOT,'plugi
   });
   app.diagnostics=logger;app.stopAnalysis=()=>{downbeats.close();updates.close();muscriptor.close();components.close();compute.close();separation.close();singing.close();lyrics.close();};app.once('close',()=>{app.stopAnalysis();logger.record({event:'service.stop'});});return app;
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  const port=Number(process.env.PORT||4317);await acquireServerLease(ROOT,port);const app=createApp();
-  const openBrowser=()=>{if(process.argv.includes('--open')&&process.platform==='win32')spawn('powershell.exe',['-NoProfile','-Command',`Start-Process 'http://127.0.0.1:${port}'`],{windowsHide:true,stdio:'ignore'});};
+if(process.argv[1]&&await realpath(process.argv[1]).catch(()=>null)===fileURLToPath(import.meta.url)){
+  const paths=platformPaths(ROOT),port=Number(process.env.PORT||4317);
+  if(!Number.isInteger(port)||port<1||port>65535)throw Error('本机端口必须在 1–65535 之间');
+  await mkdir(paths.data,{recursive:true,mode:0o700});
+  if(process.platform!=='win32')await mkdir(paths.cache,{recursive:true,mode:0o700});
+  const release=await acquireServerLease(paths.data,port);
+  const shutdown=()=>{app.stopAnalysis();app.closeAllConnections();app.close(async()=>{await app.diagnostics.close();release();process.exit(0);});};
+  const app=createApp({analysisRoot:paths.data,onLocalStop:process.platform==='win32'?undefined:shutdown});
+  const openBrowser=()=>{if(process.argv.includes('--open'))try{openStudioPage(`http://127.0.0.1:${port}/`);}catch(error){console.error(error.message);}};
   process.on('uncaughtExceptionMonitor',error=>{app.diagnostics.record({event:'process.exception',level:'error',message:error.message,stack:error.stack});});
-  const shutdown=()=>{app.stopAnalysis();app.closeAllConnections();app.close(async()=>{await app.diagnostics.close();process.exit(0);});};process.once('SIGINT',shutdown);process.once('SIGTERM',shutdown);process.once('exit',()=>app.stopAnalysis());
+  process.once('SIGINT',shutdown);process.once('SIGTERM',shutdown);process.once('exit',()=>app.stopAnalysis());
   app.listen(port,'127.0.0.1',()=>{console.log(`听谱 NoteMender → http://127.0.0.1:${port}\n关闭此窗口可停止服务。`);openBrowser();});
-  app.on('error',e=>{console.error(e.code==='EADDRINUSE'?`端口 ${port} 已占用。若已启动，直接打开 http://127.0.0.1:${port}；否则设置 PORT 换端口。`:e.message);if(e.code==='EADDRINUSE')openBrowser();process.exitCode=1;});
+  app.on('error',e=>{console.error(e.code==='EADDRINUSE'?`端口 ${port} 已占用。请关闭占用程序后再启动 NoteMender。`:e.message);process.exitCode=1;});
 }
 

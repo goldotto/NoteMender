@@ -1,9 +1,10 @@
+import {sourcePath} from './platform-paths.mjs';
 import {spawn} from 'node:child_process';
 import {access,mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {accelerationEnv,requestCompute} from './compute-runtime.mjs';
-import {terminateProcess} from './process-control.mjs';
+import {spawnManaged,terminateProcess} from './process-control.mjs';
 
 export function validateSingingWords(body){
   if(!body||!/^[a-f0-9]{64}$/.test(body.resourceId||'')||!Array.isArray(body.windows)||!body.windows.length||body.windows.length>800)throw Error('人声音频或分析窗口无效');
@@ -53,7 +54,7 @@ export function singingService(root,{spawnImpl=spawn,beforeStart=()=>{}}={}){
       if(conditioned)await writeFile(request,JSON.stringify({...params,input:resource.input,origin:resource.audioStart,output}));else await writeFile(input,bytes);
       const runtime=await accelerationEnv(root,'cuda');controller.signal.throwIfAborted();current={stage:'加载人声分音模型',progress:.01};
       await new Promise((resolve,reject)=>{
-        child=spawnImpl(runtime.python,[path.join(root,'scripts','singing_analysis.py'),...args],{cwd:root,windowsHide:true,env:{...runtime.env,PYTHONPATH:[path.join(directory,'dependencies'),runtime.env.PYTHONPATH].filter(Boolean).join(path.delimiter)},stdio:['ignore','pipe','pipe']});let message='',lines='';
+        child=spawnManaged(spawnImpl,runtime.python,[sourcePath(root,'scripts','singing_analysis.py'),...args],{cwd:root,windowsHide:true,env:{...runtime.env,PYTHONPATH:[path.join(directory,'dependencies'),runtime.env.PYTHONPATH].filter(Boolean).join(path.delimiter)},stdio:['ignore','pipe','pipe']});let message='',lines='';
         child.stderr.on('data',c=>message=(message+c.toString()).slice(-1800));
         child.stdout?.on('data',c=>{lines+=c;const parts=lines.split('\n');lines=parts.pop();for(const part of parts)try{const p=JSON.parse(part);if(p.stage&&Number.isFinite(p.progress))current={stage:p.stage,progress:Math.max(0,Math.min(1,p.progress))};}catch{}});
         child.once('error',reject);child.once('close',code=>code===0&&!controller.signal.aborted?resolve():reject(Error(controller.signal.aborted?'演唱分析已取消':message||'演唱分析失败')));
