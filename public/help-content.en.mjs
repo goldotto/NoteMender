@@ -202,7 +202,6 @@ lyricsDiscard|Discard the preview, retaining adopted lyrics.
 lyricsRematch|Recalculate lyric-note links from original-audio timings without rerunning recognition.
 lyricsNew|Create an editable word at the current position.
 lyricsChooseNotes|Start linking, click or Ctrl-click score notes, then confirm.
-lyricsLinkSelection|Link the current word to selected notes, including multiple notes per word.
 lyricLinkFollowTime|Optionally replace word timing with selected note boundaries. Off by default.
 lyricText|Edit the word text. Audio timing is separate.
 lyricStart|Word start in original-audio seconds.
@@ -217,11 +216,10 @@ lyricNext|Move this word's note association forward.
 lyricSplitWord|Specify two texts and their audio boundary manually; notes stay unchanged.
 lyricMergeWord|Merge this word and the next with their time ranges; notes stay unchanged.
 lyricLoop|Loop the original-audio range of this word.
-lyricDelete|Delete this word. Can be undone.
+lyricDelete|Delete selected words. Undo restores them.
 lyricCopy|Copy selected words, durations and relative spacing. Ctrl+C.
 lyricCut|Copy and delete selected words. Ctrl+X; can be undone.
 lyricPaste|Paste at a chosen original-audio time, recalculating note links.
-lyricDeleteSelection|Delete selected lyrics without deleting notes. Can be undone.
 lyricPasteSecond|Lyric paste position in original-audio seconds. Clicking score whitespace also sets it.
 lyricPasteAtPlayhead|Use the current audio playhead as lyric paste start.
 lyricPasteOverwrite|Explicitly allow replacing destination lyrics; notes stay unchanged.
@@ -290,7 +288,6 @@ batchUpOne|Raise selected notes by one semitone; reject the batch if any pitch g
 batchDownOctave|Lower selected notes by one octave (12 semitones); reject out-of-range batches.
 batchUpOctave|Raise selected notes by one octave (12 semitones); reject out-of-range batches.
 batchLyrics|Keep selected notes and open manual and batch lyric editing.
-lyricsClose|Close lyrics and return to note-context editing.
 targetKey|Choose the target key for actual transposition.
 direction|Choose upward or downward actual transposition.
 applyTranspose|Transpose actual pitches and notation key. Original audio keeps its key. Can be undone.

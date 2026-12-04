@@ -116,6 +116,8 @@ High-performance settings only select qualified backends. Thread count zero dele
 
 11. Lyrics aligned to original audio
 
+Open Lyrics in the right sidebar for a list ordered by original audio time. Select a row to jump there, edit its text and timing, or loop the audio. Open Transcribe & import for recognition or file import. Use Note links & word edits under the selected lyric to manage note links, and expand Copy & move or Bulk edits for multi-lyric operations.
+
 Recognized or imported lyric text first belongs to original-audio time. Linking it to score notes is a separate step. Qwen transcription and alignment are optional. Recognition presents a preview; adopting it does not silently rewrite notes.
 
 Before generating with lyrics in Audio & transcription or recognizing lyrics in the Lyrics panel, set Lyrics language. Choose Japanese for known Japanese vocals, or Auto detect when unsure. Both controls share the same setting. Expand Japanese romaji to view a local dictionary’s pronunciation of existing Japanese lyrics. Check names and unusual song readings against the original audio.
@@ -166,7 +168,7 @@ Single-note edits apply directly. Insertion, batch replacement and merging retai
 
 17. Continuous note entry and advanced text input
 
-Open Continuous note entry under the title in the right sidebar. Set a start beat, register, accidental and duration, then click degree buttons to build a queue. Available durations include 1/16, 1/8, 1/4, half, one, two and four beats, with exact numeric entry.
+Open Note entry below the Edit tools and Lyrics tabs in the right sidebar. Choose Insert one note or Enter a sequence. For a sequence, set a start beat, register, accidental and duration, then click degree buttons to build a queue. Available durations include 1/16, 1/8, 1/4, half, one, two and four beats, with exact numeric entry.
 
 Click a queued item to change it, delete that item, remove the last item or clear the queue. Changing an item's duration shifts later queued items, not the working score. Inspect total beats, range and approximate duration; preview the sequence before writing it.
 
@@ -183,6 +185,8 @@ F toggles box selection. The rectangle includes notes and lyrics. Mixed copy, cu
 With box selection disabled, drag empty score space to scrub the vertical cursor. Clicking inside a note selects it and positions that cursor, enabling a precise split. The live beat position provides a numerical reference; it is distinct from original-audio seconds.
 
 19. Candidate note selection and repeated listening
+
+Open the note sequence editor below Edit tools and Lyrics in the right sidebar.
 
 Click a candidate note to choose the resume position. Candidate notes are previews, so edit them after adopting into the workspace. Resize cursors have no purpose in the preview.
 
@@ -238,6 +242,7 @@ The updater records success, failure and rollback where applicable. A first onli
 Open Score preview in the center of the top navigation for a read-only floating window. Drag the title to move it and the bottom-right corner to resize it. Double-click the title or use Maximize and Restore. Closing and reopening retains the window size and position for this session.
 The preview displays formatted notation, linked lyrics and existing vocal markings. Edit pitches, durations and lyrics in the main workspace. The open preview refreshes automatically. Original timing is the default. Choose a preview grid when irregular boundaries prevent engraving. This affects only the preview and export copy.
 Click ScoreDesk in the top navigation to open the entire workspace score and its displayed lyrics in a new tab. To include the loaded original audio and its alignment, choose Export score → Send to ScoreDesk. If ScoreDesk cannot open directly, open the downloaded .scoredesk project manually. Edit and export the finished score in ScoreDesk.
+In the ScoreDesk layout panel, open the score display settings and choose staff notation or the combined view. In a narrow window, open the layout panel from the bottom toolbar. Use Open at the top of ScoreDesk to import a MusicXML file.
 
 Export for Dolce (MusicXML) downloads a score to open and edit in Dolce. It carries absolute pitches, meter, keys, tempo, rhythm, linked lyrics and existing vocal markings. Sustained notes use ties across bars. A melisma prints its lyric on the first note.
 Use MusicXML to hand off notation and JSON to save the NoteMender project. Save subsequent Dolce edits in Dolce.

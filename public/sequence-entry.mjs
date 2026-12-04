@@ -4,8 +4,8 @@ import {EDIT_STEP,KEYS,keyAt,pitchName} from './music.mjs';
 import {degreeMidi,describePitch,sequencePlan,SOLFEGE} from './entry-notes.mjs';
 
 export function createSequenceEntry({getProject,getStart,getSelectedStart,isBusy,write,audition,stopAudition,onError}){
-  const host=document.createElement('details');host.id='sequenceEntry';host.className='sequence-entry';
-  host.innerHTML=`<summary>连续写音符</summary><p class="hint">先排一串、试听预览，最后一次写入；未写入前不改变谱子。</p>
+  const host=document.getElementById('sequenceEntry');
+  host.innerHTML=`<p class="hint">先排一串、试听预览，最后一次写入；未写入前不改变谱子。</p>
   <label class="field">从第几拍开始<input id="sequenceStart" type="number" min="1" max="14400" step=".0625" value="1"></label>
   <div class="stepper"><button id="sequenceAtPlayhead">取播放位置</button><button id="sequenceAtSelection">取选中起点</button></div>
   <p id="sequenceKey" class="hint"></p><div class="field-row"><label class="field">高低音组<select id="sequenceOctave"><option value="-3">低三组</option><option value="-2">低两组</option><option value="-1">低音</option><option value="0" selected>中音</option><option value="1">高音</option><option value="2">高两组</option><option value="3">高三组</option></select></label><label class="field">升降号<select id="sequenceAccidental"><option value="0">原音</option><option value="1">升半音 ♯</option><option value="-1">降半音 ♭</option></select></label></div>
@@ -16,7 +16,7 @@ export function createSequenceEntry({getProject,getStart,getSelectedStart,isBusy
   <div class="stepper"><button id="sequenceNext">继续添加</button><button id="sequenceDelete">删除所选项</button></div><div class="stepper"><button id="sequenceRemoveLast">移除末项</button><button id="sequenceClear">清空队列</button></div>
   <p id="sequenceSummary" role="status"></p><div class="stepper"><button id="sequenceListen">整串试听</button><button id="sequenceStop">停止试听</button></div><button id="sequenceWrite" class="primary wide">一次写入</button><p class="hint">休止项在对应范围留空。已有音符需要确认覆盖，不推走后续音符；可一次撤销。</p>
   <details id="sequenceAdvanced"><summary>高级：文本输入</summary></details>`;
-  bindEditorLanguage(host);document.querySelector('.project-title-field').after(host);
+  bindEditorLanguage(host);
   const textTool=document.querySelector('.free-write-tools');textTool.querySelector('summary').remove();document.getElementById('sequenceAdvanced').append(...textTool.childNodes);textTool.remove();
   const $=id=>document.getElementById(id);let items=[],editing=-1,fixedStart=0,sounding=false,manualAnchor=false;
   const key=()=>keyAt(getProject(),fixedStart+(editing>=0?items.slice(0,editing):items).reduce((n,x)=>n+x.duration,0));
