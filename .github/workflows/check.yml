@@ -10,6 +10,8 @@ jobs:
     timeout-minutes: 16
     steps:
       - name: Verify and unpack the published Apple Silicon archive
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -19,7 +21,12 @@ jobs:
           mkdir -p "$stage"
           cd "$stage"
           archive=NoteMender-2.5.1-cross-platform.1-build2026120401-darwin-arm64-internal.app.tar.gz
-          curl --fail --silent --show-error --location --retry 3 --max-time 160 -o "$archive" "https://github.com/goldotto/NoteMender/releases/download/v2.5.1-cross-platform.1-build2026120401/$archive"
+          public_url="https://github.com/goldotto/NoteMender/releases/download/v2.5.1-cross-platform.1-build2026120401/$archive"
+          nonce=$(date +%s)
+          if ! curl --fail --silent --show-error --location --retry 2 --max-time 120 -o "$archive" "$public_url?download=$nonce"; then
+            echo 'Anonymous attachment download failed on this runner; retrying the same asset through the release API'
+            curl --fail --silent --show-error --location --retry 2 --max-time 120 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' -o "$archive" "https://api.github.com/repos/goldotto/NoteMender/releases/assets/832172507?download=$nonce"
+          fi
           printf '%s  %s\n' '22ef454542f2c7e04b0b276a92baaf64eedb3354c0c22ae6375977aff2527303' "$archive" | shasum -a 256 -c -
           tar -xzf "$archive"
           app="$stage/NoteMender.app"
