@@ -121,6 +121,28 @@ jobs:
           path: ${{ runner.temp }}/notemender-package/
           if-no-files-found: error
           retention-days: 7
+      - name: Prepare public music reference recordings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$NM_TEST_DIR"
+          # Librosa's redistributable example recordings. Fixtures are not uploaded.
+          # Mihai Sorohan, "solo trumpet 06", CC BY 4.0.
+          # Lena Orsa, "Pistachio Ice Cream Ragtime", see bundled Librosa attribution.
+          curl --fail --silent --show-error --location --retry 2 --max-time 75 https://librosa.org/data/audio/sorohanro_-_solo-trumpet-06.ogg -o trumpet.ogg
+          curl --fail --silent --show-error --location --retry 2 --max-time 75 https://librosa.org/data/audio/442789__lena-orsa__happy-music-pistachio-ice-cream-ragtime.ogg -o piano.ogg
+          printf '%s  %s\n' 8374466fd3951d24509da6e799b132a0db0bdeda69d99c69d989a6888d3d727d trumpet.ogg 9617c9be55c128177b13c20fbc52178ed482e3545094517efb30a7db2798991e piano.ogg | shasum -a 256 -c -
+          python="$NOTEMENDER_DATA_ROOT/.venv/bin/python"
+          "$python" -m pip install --disable-pip-version-check --target "$NM_TEST_DIR/audio-decode" 'soundfile==0.13.1'
+          PYTHONPATH="$NM_TEST_DIR/audio-decode" "$python" - <<'PY'
+          import soundfile
+          import torch
+          import torchaudio
+          for name in ('trumpet','piano'):
+              audio, sr = soundfile.read(name+'.ogg', dtype='float32', always_2d=True)
+              audio = torchaudio.functional.resample(torch.from_numpy(audio[:sr*6].mean(axis=1)),sr,16000)
+              soundfile.write(name+'.wav', audio.numpy(),16000,subtype='PCM_16')
+          PY
       - name: Run official Small on CPU and Metal if authorized
         env:
           NOTEMENDER_HF_TOKEN: ${{ secrets.NOTEMENDER_MAC_TEST_HF_TOKEN }}
@@ -148,21 +170,30 @@ jobs:
           assert.equal(status.platform,'darwin');
           assert.equal(status.arch,'arm64');
           assert.equal(String(status.build),'2026120501');
-          const wav=await readFile(process.env.NM_TEST_DIR+'/test.wav');
+
           const headers={'X-Studio-Token':status.token};
-          for(const [backend,precision] of [['cpu','fp32'],['mps','fp16']]){
-            const response=await fetch(url+'/api/muscriptor/analyse?variant=small&backend='+backend+'&precision='+precision+'&threads=3',{
-              method:'POST',headers:{...headers,'Content-Type':'audio/wav'},body:wav,signal:AbortSignal.timeout(240000)
-            });
-            const result=await response.json();
-            assert.ok(response.ok,result.error);
-            assert.equal(result.device,backend);
-            assert.equal(result.variant,'small');
-            assert.equal(result.cacheHit,false);
-            assert.ok(result.notes.length>0,'No musical notes');
-            const midi=await fetch(url+'/api/muscriptor/result/'+result.analysisId+'/midi',{headers});
-            assert.equal(midi.status,200);
-            assert.equal(Buffer.from(await midi.arrayBuffer()).toString('ascii',0,4),'MThd');
-            console.log(JSON.stringify({checkpoint:'official-small',backend,requestedPrecision:precision,actualPrecision:result.precision,notes:result.notes.length,timing:result.timing,mpsAllocatedBytes:result.mpsAllocatedBytes,fallback:result.fallbackReason}));
+          const failures=[];
+          for(const input of ['trumpet','piano']){
+            const wav=await readFile(process.env.NM_TEST_DIR+'/'+input+'.wav');
+            for(const [backend,precision] of [['cpu','fp32'],['mps','fp16']]){
+              try{
+                const response=await fetch(url+'/api/muscriptor/analyse?variant=small&backend='+backend+'&precision='+precision+'&threads=3',{
+                  method:'POST',headers:{...headers,'Content-Type':'audio/wav'},body:wav,signal:AbortSignal.timeout(240000)
+                });
+                const result=await response.json();
+                assert.ok(response.ok,result.error);
+                assert.equal(result.device,backend);
+                assert.equal(result.variant,'small');
+                assert.equal(result.cacheHit,false);
+                const midi=await fetch(url+'/api/muscriptor/result/'+result.analysisId+'/midi',{headers});
+                assert.equal(midi.status,200);
+                assert.equal(Buffer.from(await midi.arrayBuffer()).toString('ascii',0,4),'MThd');
+                console.log(JSON.stringify({checkpoint:'official-small',input,seconds:result.duration,backend,requestedPrecision:precision,actualPrecision:result.precision,notes:result.notes.length,instruments:[...new Set(result.notes.map(n=>n.instrument))],timing:result.timing,mpsAllocatedBytes:result.mpsAllocatedBytes,fallback:result.fallbackReason}));
+                assert.ok(result.notes.length>0,'No musical notes');
+              }catch(error){
+                failures.push(input+'/'+backend+': '+error.message);
+              }
+            }
           }
+          assert.deepEqual(failures,[],'Official Small tests failed: '+failures.join(' | '));
           NODE
