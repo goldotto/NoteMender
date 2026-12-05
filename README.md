@@ -4,6 +4,8 @@ NoteMender 是本机运行的音频转谱与校对工具。从原曲生成旋律
 
 [CNB 国内下载](https://cnb.cool/goldotto/NoteMender/-/releases/tag/v2.5.1-build2026112901) · [GitHub 下载](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-build2026112901) · [更新说明](RELEASE_NOTES.md) · [使用说明](说明书.txt) · [报告问题](https://github.com/goldotto/NoteMender/issues)
 
+[Apple 芯片 Mac 预发行版](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-cross-platform.2-build2026120501) · [Ubuntu 24.04 x64 预发行版](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-cross-platform.1-build2026120401)
+
 ## 从听谱到成品
 
 - **识别。** 传统采谱适合较轻的本机环境。选装 MuScriptor 可自选 Small、Medium 或 Large，查看多乐器卷帘，逐轨试听、纠错和选择段落候选。也可直接导入 MIDI。
