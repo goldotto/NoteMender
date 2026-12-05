@@ -76,7 +76,7 @@ async function call(handler,route,{body=wav,method='POST',auth='token',onRespons
 }
 test('MuScriptor authenticates, caches CPU/CUDA separately and falls back without changing the model',async()=>{
   const root=await mkdtemp(path.join(tmpdir(),'mu-service-'));let calls=0,failGPU=true;
-  const handler=muscriptorService(root,{runtimeFor:async()=>({python:'python',directory:root,env:{}}),inspect:async()=>({ready:true,torchVersion:'test'}),spawnImpl:(cmd,args)=>{
+  const handler=muscriptorService(root,{platform:'win32',runtimeFor:async()=>({python:'python',directory:root,env:{}}),inspect:async()=>({ready:true,torchVersion:'test'}),spawnImpl:(cmd,args)=>{
     calls++;const c=new EventEmitter();c.stdout=new EventEmitter();c.stderr=new EventEmitter();c.exitCode=null;c.kill=()=>{};
     setTimeout(async()=>{const device=args[args.indexOf('--device')+1];if(device==='cuda'&&failGPU){c.exitCode=42;c.emit('close',42);return;}
       const output=args[args.indexOf('--output')+1],precision=args[args.indexOf('--precision')+1];await writeFile(output,JSON.stringify({notes:[sample],duration:1,device,precision}));await writeFile(output.replace('.json','.mid'),'MThd');c.exitCode=0;c.emit('close',0);},5);return c;
@@ -93,7 +93,7 @@ test('MuScriptor authenticates, caches CPU/CUDA separately and falls back withou
 
 test('MuScriptor isolates precision caches, retries numeric failure in FP32 and rejects mislabeled output',async()=>{
   const root=await mkdtemp(path.join(tmpdir(),'mu-precision-'));const calls=[];let failHalf=false,mismatch=false;
-  const handler=muscriptorService(root,{runtimeFor:async()=>({python:'python',directory:root,env:{}}),inspect:async()=>({ready:true,torchVersion:'test',bf16:true}),spawnImpl:(cmd,args)=>{
+  const handler=muscriptorService(root,{platform:'win32',runtimeFor:async()=>({python:'python',directory:root,env:{}}),inspect:async()=>({ready:true,torchVersion:'test',bf16:true}),spawnImpl:(cmd,args)=>{
     const c=new EventEmitter();c.stdout=new EventEmitter();c.stderr=new EventEmitter();c.exitCode=null;c.kill=()=>{};
     const precision=args[args.indexOf('--precision')+1],device=args[args.indexOf('--device')+1];calls.push({precision,device});
     setImmediate(async()=>{if(failHalf&&precision!=='fp32'){c.exitCode=43;c.emit('close',43);return;}
