@@ -5,35 +5,42 @@ on:
 permissions:
   contents: read
 jobs:
-  published-archive:
+  corrected-dmg:
     runs-on: macos-15
     timeout-minutes: 22
     steps:
-      - name: Verify and unpack the published Apple Silicon archive
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build and install the corrected internal Apple Silicon DMG
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           sw_vers
+          node --input-type=module <<'NODE'
+          import {readFile,writeFile} from 'node:fs/promises';
+          const path='public/build-info.json';
+          const previous=JSON.parse(await readFile(path,'utf8'));
+          await writeFile(path, JSON.stringify({...previous,version:'2.5.1-cross-platform.2',build:2026120501,releasedAt:null,channel:'preview'},null,2)+'\n');
+          NODE
+          npm ci
+          npm run build
+          out="$RUNNER_TEMP/notemender-package"
+          node scripts/package-posix.mjs darwin-arm64 "$out" "$RUNNER_TEMP/notemender-downloads"
+          (cd "$out"; shasum -a 256 -c ./*.sha256)
           stage="$RUNNER_TEMP/NoteMender 验证"
-          mkdir -p "$stage"
-          cd "$stage"
-          archive=NoteMender-2.5.1-cross-platform.1-build2026120401-darwin-arm64-internal.app.tar.gz
-          public_url="https://github.com/goldotto/NoteMender/releases/download/v2.5.1-cross-platform.1-build2026120401/$archive"
-          nonce=$(date +%s)
-          if ! curl --fail --silent --show-error --location --retry 2 --max-time 120 -o "$archive" "$public_url?download=$nonce"; then
-            echo 'Anonymous attachment download failed on this runner; retrying the same asset through the release API'
-            curl --fail --silent --show-error --location --retry 2 --max-time 120 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' -o "$archive" "https://api.github.com/repos/goldotto/NoteMender/releases/assets/832172507?download=$nonce"
-          fi
-          printf '%s  %s\n' '22ef454542f2c7e04b0b276a92baaf64eedb3354c0c22ae6375977aff2527303' "$archive" | shasum -a 256 -c -
-          tar -xzf "$archive"
+          mount="$stage/mounted"
+          mkdir -p "$mount"
+          hdiutil attach "$out"/*.dmg -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
           app="$stage/NoteMender.app"
+          ditto "$mount/NoteMender.app" "$app"
           bundle="$app/Contents/Resources"
+          cmp scripts/muscriptor_analysis.py "$bundle/program/scripts/muscriptor_analysis.py"
           /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist"
-          codesign --verify --deep --strict "$app" || true
-          spctl --assess --type execute "$app" || true
           "$bundle/node/bin/node" --version
           {
             echo "NM_LAUNCHER=$app/Contents/MacOS/NoteMender"
@@ -93,17 +100,6 @@ jobs:
               wav.writeframes(data)
           PY
           adapter="$NM_BUNDLE/program/scripts/muscriptor_analysis.py"
-          "$python" - "$adapter" <<'PY'
-          import sys
-          from pathlib import Path
-          adapter = Path(sys.argv[1])
-          code = adapter.read_text()
-          before = "torch.isposinf(logits).any()\n                                   | torch.isneginf(logits).all(dim=-1).any()"
-          after = "(logits == float('inf')).any()\n                                   | (logits == -float('inf')).all(dim=-1).any()"
-          assert code.count(before) == 1
-          adapter.write_text(code.replace(before, after))
-          PY
-          echo 'Testing a candidate compatibility fix on the unpacked copy'
           for mode in cpu:fp32 mps:fp16 mps:fp32; do
             backend=$(printf '%s' "$mode" | cut -d: -f1)
             precision=$(printf '%s' "$mode" | cut -d: -f2)
@@ -119,6 +115,12 @@ jobs:
           print(json.dumps({'checkpoint':'synthetic','backend':backend,'precision':precision,'notes':len(data['notes']),'duration':data['duration']}))
           PY
           done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoteMender-AppleSilicon-Metal-2026120501
+          path: ${{ runner.temp }}/notemender-package/
+          if-no-files-found: error
+          retention-days: 7
       - name: Run official Small on CPU and Metal if authorized
         env:
           NOTEMENDER_HF_TOKEN: ${{ secrets.NOTEMENDER_MAC_TEST_HF_TOKEN }}
@@ -145,7 +147,7 @@ jobs:
           const status=await (await fetch(url+'/api/status')).json();
           assert.equal(status.platform,'darwin');
           assert.equal(status.arch,'arm64');
-          assert.equal(String(status.build),'2026120401');
+          assert.equal(String(status.build),'2026120501');
           const wav=await readFile(process.env.NM_TEST_DIR+'/test.wav');
           const headers={'X-Studio-Token':status.token};
           for(const [backend,precision] of [['cpu','fp32'],['mps','fp16']]){

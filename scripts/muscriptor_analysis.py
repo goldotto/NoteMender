@@ -89,8 +89,9 @@ def main():
         compute_logits = model._model._compute_logits
         def checked_logits(*values, **kwargs):
             logits = compute_logits(*values, **kwargs)
-            bad_logits.logical_or_(torch.isnan(logits).any() | torch.isposinf(logits).any()
-                                   | torch.isneginf(logits).all(dim=-1).any())
+            # PyTorch 2.5 MPS supports these comparisons, but not isposinf/isneginf.
+            bad_logits.logical_or_(torch.isnan(logits).any() | (logits == float('inf')).any()
+                                   | (logits == -float('inf')).all(dim=-1).any())
             return logits
         model._model._compute_logits = checked_logits
         load_peak = torch.cuda.max_memory_allocated() if gpu_memory else 0
