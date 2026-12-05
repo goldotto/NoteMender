@@ -1,7 +1,7 @@
 name: macOS MuScriptor inference verification
 on:
   push:
-    branches: [verify/macos-mu-2026120501]
+    branches: [verify/macos-release-2026120501]
 permissions:
   contents: read
 jobs:
@@ -10,6 +10,9 @@ jobs:
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 20e67b50ffefdcdc892c4d052eff35759b9b2380
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -20,14 +23,9 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = arm64
           sw_vers
-          node --input-type=module <<'NODE'
-          import {readFile,writeFile} from 'node:fs/promises';
-          const path='public/build-info.json';
-          const previous=JSON.parse(await readFile(path,'utf8'));
-          await writeFile(path, JSON.stringify({...previous,version:'2.5.1-cross-platform.2',build:2026120501,releasedAt:null,channel:'preview'},null,2)+'\n');
-          NODE
           npm ci
           npm run build
+          node --test tests/cross-platform.test.mjs tests/muscriptor.test.mjs tests/muscriptor-pipeline.test.mjs
           out="$RUNNER_TEMP/notemender-package"
           node scripts/package-posix.mjs darwin-arm64 "$out" "$RUNNER_TEMP/notemender-downloads"
           (cd "$out"; shasum -a 256 -c ./*.sha256)
@@ -40,6 +38,10 @@ jobs:
           ditto "$mount/NoteMender.app" "$app"
           bundle="$app/Contents/Resources"
           cmp scripts/muscriptor_analysis.py "$bundle/program/scripts/muscriptor_analysis.py"
+          cmp .github/workflows/check.yml "$bundle/program/.github/workflows/check.yml"
+          ! grep -q NOTEMENDER_MAC_TEST_HF_TOKEN "$bundle/program/.github/workflows/check.yml"
+          test ! -d "$bundle/program/runtime"
+          test ! -d "$bundle/program/exports"
           /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist"
           "$bundle/node/bin/node" --version
           {
@@ -117,7 +119,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: NoteMender-AppleSilicon-Metal-2026120501
+          name: NoteMender-AppleSilicon-Release-2026120501
           path: ${{ runner.temp }}/notemender-package/
           if-no-files-found: error
           retention-days: 7
