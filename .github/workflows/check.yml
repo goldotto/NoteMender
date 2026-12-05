@@ -93,6 +93,17 @@ jobs:
               wav.writeframes(data)
           PY
           adapter="$NM_BUNDLE/program/scripts/muscriptor_analysis.py"
+          "$python" - "$adapter" <<'PY'
+          import sys
+          from pathlib import Path
+          adapter = Path(sys.argv[1])
+          code = adapter.read_text()
+          before = "torch.isposinf(logits).any()\n                                   | torch.isneginf(logits).all(dim=-1).any()"
+          after = "(logits == float('inf')).any()\n                                   | (logits == -float('inf')).all(dim=-1).any()"
+          assert code.count(before) == 1
+          adapter.write_text(code.replace(before, after))
+          PY
+          echo 'Testing a candidate compatibility fix on the unpacked copy'
           for mode in cpu:fp32 mps:fp16 mps:fp32; do
             backend=$(printf '%s' "$mode" | cut -d: -f1)
             precision=$(printf '%s' "$mode" | cut -d: -f2)
