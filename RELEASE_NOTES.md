@@ -1,20 +1,13 @@
-# NoteMender 跨平台预发行版 1
+# NoteMender 2.5.1 · macOS 预发行版 2
 
-这是 Linux x64 和 Apple 芯片 Mac 的首个公开测试构建。程序和 Node.js 随包提供，音频环境与模型在组件管理按需安装。
+适用于 macOS 15 或更新版本、配备 Apple 芯片的 Mac。
 
-## Linux x64
+- 修复 Apple Metal 在 PyTorch 2.5.1 下启动 MuScriptor 推理时报错的问题。
+- 已在云端 Apple 芯片 Mac 上，用官方 MuScriptor Small 对小号与钢琴录音实际出谱。CPU FP32 和 Metal FP16 都生成了 MIDI。两段短录音在测试机器上使用 CPU 更快，「自动判断」继续选择 CPU。
+- Demucs 四轨和六轨已在云端 Mac 上用 CPU 完成短片段分轨。MuScriptor Medium 和 Large 的 Mac 推理仍待实测。模型在组件管理中单独授权并下载。
 
-- 目标系统为 Ubuntu 24.04。解压下载的 `.tar.gz`，进入解压后的 NoteMender 目录，运行 `sh install.sh`。
-- 安装后可从应用程序菜单打开 NoteMender。首次识谱按组件管理提示配置 Basic Pitch、CPU 音频环境及所需分轨模型。
-- 已在 WSL 2 内的 Ubuntu 24.04.5 用户环境，用实际安装包验证安装、启动、Basic Pitch、四／六轨分离、工程保存、改谱台交接与 MusicXML 导出。桌面环境与设备音频输出待验收。
+## 安装和更新
 
-## macOS 15+，Apple 芯片
+下载 DMG 及 SHA256SUMS.txt，核对校验值后将 NoteMender 拖入「应用程序」。更新前保存工程并退出旧版服务，替换应用后可继续使用已有工程、组件和模型。这个预发行版通过下载 DMG 手动更新，未做 Apple Developer ID 签名和公证。首次打开被拦截时，核对来源与校验值，再参照 [Apple 官方说明](https://support.apple.com/102445)。
 
-- `internal.app.tar.gz` 是供真机测试的应用归档，尚未进行 Developer ID 签名、公证或 Mac 真机验收。
-- Apple Metal (MPS) 和 Linux AMD ROCm 为 MuScriptor 试验选项，等待支持硬件上的推理验收。MuScriptor 权重需按官方条款单独授权下载或导入。
-
-## 更新
-
-- Linux 和 macOS 的更新可按系统和架构检查签名清单，下载安装包后手动安装。
-- Windows 正式版请使用 [2.5.1 构建 2026112901](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-build2026112901)。
-- 两个下载附件的 SHA-256 见 `SHA256SUMS.txt`。更多安装设置见 [跨平台安装说明](https://github.com/goldotto/NoteMender/blob/v2.5.1-cross-platform.1-build2026120401/docs/%E8%B7%A8%E5%B9%B3%E5%8F%B0%E5%AE%89%E8%A3%85.md)。
+其他平台请访问 [Windows 正式版](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-build2026112901) 或 [Ubuntu 24.04 x64 预发行版](https://github.com/goldotto/NoteMender/releases/tag/v2.5.1-cross-platform.1-build2026120401)。
