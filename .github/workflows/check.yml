@@ -1,7 +1,7 @@
-name: macOS audio models verification
+name: macOS MuScriptor inference verification
 on:
   push:
-    branches: [verify/macos-audio-2026120401]
+    branches: [verify/macos-mu-2026120501]
 permissions:
   contents: read
 jobs:
@@ -41,92 +41,7 @@ jobs:
             echo "NOTEMENDER_DATA_ROOT=$stage/user data"
             echo "NOTEMENDER_CACHE_ROOT=$stage/user cache"
           } >> "$GITHUB_ENV"
-      - name: Install and verify pinned Mac Demucs weights
-        shell: bash
-        env:
-          NOTEMENDER_DOWNLOAD_REGION: global
-        run: |
-          set -euo pipefail
-          node="$NM_BUNDLE/node/bin/node"
-          "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio
-          "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" six
-      - name: Separate a non-silent WAV through NoteMender and read every stem
-        shell: bash
-        run: |
-          set -euo pipefail
-          origin=$("$NM_LAUNCHER" --no-browser | sed 's|/install.html$||')
-          trap '"$NM_LAUNCHER" --stop' EXIT
-          export NM_ORIGIN="$origin"
-          "$NM_BUNDLE/node/bin/node" --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import {createHash} from 'node:crypto';
-          const origin=process.env.NM_ORIGIN;
-          const info=await (await fetch(origin+'/api/status')).json();
-          assert.equal(String(info.build),'2026120401');
-          assert.equal(info.platform,'darwin');
-          assert.equal(info.arch,'arm64');
-          const headers={'X-Studio-Token':info.token};
-          const call=async (route,options={})=>{
-            const response=await fetch(origin+route,{signal:AbortSignal.timeout(20000),...options,headers:{...headers,...options.headers}});
-            assert.ok(response.ok,route+' '+response.status+' '+(response.ok?'':await response.text()));
-            return response;
-          };
-          const status=await (await call('/api/separation/status')).json();
-          assert.equal(status.ready,true);
-          const sampleRate=44100,seconds=6;
-          const samples=Buffer.alloc(44+sampleRate*seconds*2);
-          samples.write('RIFF',0);samples.writeUInt32LE(samples.length-8,4);
-          samples.write('WAVEfmt ',8);samples.writeUInt32LE(16,16);
-          samples.writeUInt16LE(1,20);samples.writeUInt16LE(1,22);
-          samples.writeUInt32LE(sampleRate,24);samples.writeUInt32LE(sampleRate*2,28);
-          samples.writeUInt16LE(2,32);samples.writeUInt16LE(16,34);
-          samples.write('data',36);samples.writeUInt32LE(samples.length-44,40);
-          for(let i=0;i<sampleRate*seconds;i++){
-            const t=i/sampleRate,k=t%0.5,f=[440,523.25,659.25,587.33][Math.floor(t)%4];
-            const signal=0.22*Math.sin(2*Math.PI*f*t)*Math.min(k*80,1,(0.5-k)*25)
-               +0.20*Math.sin(2*Math.PI*110*t)*Math.exp(-2*k)
-               +0.26*Math.sin(2*Math.PI*64*k)*Math.exp(-35*k);
-            samples.writeInt16LE(Math.round(signal*32767),44+i*2);
-          }
-          const four=['vocals','drums','bass','other'];
-          for(const [model,tracks] of [['htdemucs',four],['htdemucs_6s',[...four,'guitar','piano']]]){
-            assert.ok(status.models.includes(model),model);
-            const started=await (await call('/api/separation/start?full=1&start=0&end=6&device=cpu&model='+model,
-              {method:'POST',headers:{'Content-Type':'audio/wav'},body:samples})).json();
-            assert.equal(Boolean(started.cached),false);
-            let result;
-            const deadline=Date.now()+180000;
-            do{
-              await new Promise(resolve=>setTimeout(resolve,1000));
-              result=await (await call('/api/separation/job/'+started.id+'?end=6')).json();
-              if(result.state==='failed')throw Error(JSON.stringify(result));
-            }while(result.state==='running'&&Date.now()<deadline);
-            assert.equal(result.state,'done',JSON.stringify(result));
-            assert.equal(result.compute.device,'cpu');
-            assert.equal(result.compute.model,model);
-            const names=[...tracks,'instrumental'];
-            assert.deepEqual([...result.sources].sort(),[...names].sort());
-            assert.equal(result.resources.length,names.length);
-            const hashes=new Set();
-            for(const name of names){
-              const track=await call('/api/separation/track/'+started.id+'/'+name);
-              const wav=Buffer.from(await track.arrayBuffer());
-              assert.equal(wav.toString('ascii',0,4),'RIFF');
-              assert.equal(wav.toString('ascii',8,12),'WAVE');
-              assert.equal(wav.readUInt32LE(24),sampleRate);
-              const data=wav.indexOf('data',36,'ascii');
-              assert.ok(data>=36);
-              const payload=wav.subarray(data+8);
-              assert.equal(wav.readUInt32LE(data+4),sampleRate*seconds*4);
-              assert.ok(payload.some(byte=>byte!==0),name);
-              hashes.add(createHash('sha256').update(payload).digest('hex'));
-            }
-            assert.equal(hashes.size,names.length);
-            console.log(JSON.stringify({model,sourceSeconds:seconds,device:result.compute.device,threads:result.compute.threads,inferenceMs:Math.round(result.compute.elapsedMs),tracks:names}));
-          }
-          NODE
-      - name: Probe exact MuScriptor dependencies on Mac CPU and MPS
-        if: always()
+      - name: Install packaged audio and MuScriptor dependencies
         shell: bash
         env:
           NOTEMENDER_DOWNLOAD_REGION: global
@@ -135,19 +50,106 @@ jobs:
           node="$NM_BUNDLE/node/bin/node"
           "$node" "$NM_BUNDLE/program/scripts/posix-runtime.mjs" audio-env
           NOTEMENDER_MUSCRIPTOR_VARIANT=small "$node" "$NM_BUNDLE/program/scripts/install-muscriptor.mjs" --dependencies-only
-          for backend in cpu mps; do
-            export NM_PROBE_BACKEND="$backend"
-            cd "$NM_BUNDLE/program"
-            "$node" --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import {spawnSync} from 'node:child_process';
-          import {muscriptorRuntime} from './src/muscriptor-runtime.mjs';
-          const backend=process.env.NM_PROBE_BACKEND;
-          const runtime=await muscriptorRuntime(process.env.NOTEMENDER_DATA_ROOT,{variant:'small',device:backend});
-          const result=spawnSync(runtime.python,['scripts/muscriptor_device.py',backend],{env:runtime.env,encoding:'utf8',timeout:30000});
-          assert.equal(result.status,0,result.stderr);
-          const status=JSON.parse(result.stdout.trim());
-          assert.equal(status.backendReady,true,backend);
-          console.log(JSON.stringify({backend,torchVersion:status.torchVersion,backendReady:status.backendReady}));
-          NODE
+          echo "NM_TEST_DIR=$(mktemp -d "$RUNNER_TEMP/mu-test.XXXXXX")" >> "$GITHUB_ENV"
+      - name: Run packaged inference with a locally generated test checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$NOTEMENDER_DATA_ROOT/runtime/muscriptor/dependencies"
+          export PYTHONNOUSERSITE=1 HF_HUB_OFFLINE=1
+          unset PYTORCH_ENABLE_MPS_FALLBACK
+          cd "$NM_TEST_DIR"
+          python="$NOTEMENDER_DATA_ROOT/.venv/bin/python"
+          "$python" - <<'PY'
+          import json, math, struct, wave
+          from pathlib import Path
+          import torch
+          from safetensors.torch import save_file
+          from muscriptor.tokenizer.mt3 import MT3Tokenizer
+          from muscriptor.transcription_model import _ModelConfig, _build_model
+          torch.manual_seed(41)
+          config = dict(dim=64, num_heads=1, num_layers=1, card=1393)
+          model = _build_model(torch.device('cpu'), _ModelConfig(**config)).eval()
+          tokenizer = MT3Tokenizer(instrument_vocabulary='MT3_FULL_PLUS', max_shift_steps=1001)
+          # Exercise real conditioning and model math, then make the synthetic
+          # checkpoint end immediately so it does not produce arbitrary notes.
+          with torch.no_grad():
+              model.out_norm.weight.zero_()
+              model.out_norm.bias.zero_()
+              model.out_norm.bias[0] = 1
+              model.linear.weight.zero_()
+              model.linear.weight[tokenizer.eos_id, 0] = 1
+          save_file(model.state_dict(), 'model.safetensors')
+          Path('config.json').write_text(json.dumps(config))
+          with wave.open('test.wav','wb') as wav:
+              wav.setparams((1,2,16000,0,'NONE','not compressed'))
+              data = bytearray()
+              for i in range(16000*4):
+                  beat, pos = divmod(i,8000)
+                  f = [261.63,329.63,392,523.25][beat%4]
+                  envelope = min(1,pos/300,(8000-pos)/600)
+                  y = .48*envelope*(math.sin(2*math.pi*f*i/16000)+.2*math.sin(4*math.pi*f*i/16000))
+                  data.extend(struct.pack('<h',round(y*32767)))
+              wav.writeframes(data)
+          PY
+          adapter="$NM_BUNDLE/program/scripts/muscriptor_analysis.py"
+          for mode in cpu:fp32 mps:fp16 mps:fp32; do
+            backend=$(printf '%s' "$mode" | cut -d: -f1)
+            precision=$(printf '%s' "$mode" | cut -d: -f2)
+            name="$backend-$precision"
+            "$python" "$adapter" --model "$PWD/model.safetensors" --variant small --input "$PWD/test.wav" --output "$PWD/$name.json" --device "$backend" --precision "$precision" --threads 3
+            "$python" - "$backend" "$precision" "$name" <<'PY'
+          import json, sys
+          from pathlib import Path
+          backend, precision, name = sys.argv[1:]
+          data=json.loads(Path(name+'.json').read_text())
+          assert (data['device'],data['precision'],data['duration']) == (backend,precision,4)
+          assert Path(name+'.mid').read_bytes().startswith(b'MThd')
+          print(json.dumps({'checkpoint':'synthetic','backend':backend,'precision':precision,'notes':len(data['notes']),'duration':data['duration']}))
+          PY
           done
+      - name: Run official Small on CPU and Metal if authorized
+        env:
+          NOTEMENDER_HF_TOKEN: ${{ secrets.NOTEMENDER_MAC_TEST_HF_TOKEN }}
+          NOTEMENDER_MUSCRIPTOR_TERMS: accepted
+          NOTEMENDER_MUSCRIPTOR_VARIANT: small
+          NOTEMENDER_DOWNLOAD_REGION: global
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$NOTEMENDER_HF_TOKEN" ]; then
+            echo 'Official Small checkpoint skipped (no read authorization).'
+            exit 0
+          fi
+          node="$NM_BUNDLE/node/bin/node"
+          "$node" "$NM_BUNDLE/program/scripts/install-muscriptor.mjs"
+          unset NOTEMENDER_HF_TOKEN
+          origin=$("$NM_LAUNCHER" --no-browser | sed 's|/install.html$||')
+          trap '"$NM_LAUNCHER" --stop' EXIT
+          export NM_ORIGIN="$origin"
+          "$node" --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFile} from 'node:fs/promises';
+          const url=process.env.NM_ORIGIN;
+          const status=await (await fetch(url+'/api/status')).json();
+          assert.equal(status.platform,'darwin');
+          assert.equal(status.arch,'arm64');
+          assert.equal(String(status.build),'2026120401');
+          const wav=await readFile(process.env.NM_TEST_DIR+'/test.wav');
+          const headers={'X-Studio-Token':status.token};
+          for(const [backend,precision] of [['cpu','fp32'],['mps','fp16']]){
+            const response=await fetch(url+'/api/muscriptor/analyse?variant=small&backend='+backend+'&precision='+precision+'&threads=3',{
+              method:'POST',headers:{...headers,'Content-Type':'audio/wav'},body:wav,signal:AbortSignal.timeout(240000)
+            });
+            const result=await response.json();
+            assert.ok(response.ok,result.error);
+            assert.equal(result.device,backend);
+            assert.equal(result.variant,'small');
+            assert.equal(result.cacheHit,false);
+            assert.ok(result.notes.length>0,'No musical notes');
+            const midi=await fetch(url+'/api/muscriptor/result/'+result.analysisId+'/midi',{headers});
+            assert.equal(midi.status,200);
+            assert.equal(Buffer.from(await midi.arrayBuffer()).toString('ascii',0,4),'MThd');
+            console.log(JSON.stringify({checkpoint:'official-small',backend,requestedPrecision:precision,actualPrecision:result.precision,notes:result.notes.length,timing:result.timing,mpsAllocatedBytes:result.mpsAllocatedBytes,fallback:result.fallbackReason}));
+          }
+          NODE
